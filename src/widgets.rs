@@ -1,185 +1,218 @@
-//! Hand-drawn controls: glass cards, animated buttons, radios, checkboxes,
-//! rounded fields and the popup menus.
+//! Hand-drawn controls in the pen's palette: buttons, segmented selectors,
+//! radios, fields, key caps, the popup menu and the ink ruler.
 
 use eframe::egui::{
-    Align2, Area, Color32, Context, CornerRadius, Id, Margin, Order, Pos2, Rect, Response, Sense,
-    Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2,
+    Align2, Area, Color32, Context, CornerRadius, FontId, Frame, Id, Key, Margin, Order, Painter,
+    Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2,
 };
 
+use crate::icons::{draw_icon, IconKind};
 use crate::theme::{
-    draw_icon, fade, font_body, font_caption, font_field, font_small, font_semibold, glow, mix, soft_shadow,
-    vertical_gradient, IconKind, Palette, RADIUS_BUTTON, RADIUS_CARD, RADIUS_CONTROL,
+    fade, font, font_semibold, mix, soft_shadow, RADIUS_BUTTON, RADIUS_CONTROL, Palette,
 };
 
-// ------------------------------------------------------------------- surfaces
-
-pub fn card(painter: &eframe::egui::Painter, rect: Rect, title: &str, p: &Palette) {
-    soft_shadow(painter, rect, RADIUS_CARD, p.shadow, 9.0, 4.0);
-    painter.rect_filled(rect, CornerRadius::same(RADIUS_CARD), p.card);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(RADIUS_CARD),
-        Stroke::new(1.0, p.card_border),
-        StrokeKind::Inside,
-    );
-    painter.line_segment(
-        [
-            Pos2::new(rect.left() + 18.0, rect.top() + 0.5),
-            Pos2::new(rect.right() - 18.0, rect.top() + 0.5),
-        ],
-        Stroke::new(1.0, fade(p.card_highlight, 0.30)),
-    );
-
-    if !title.is_empty() {
-        painter.text(
-            Pos2::new(rect.left() + 18.0, rect.top() + 21.0),
-            Align2::LEFT_CENTER,
-            title,
-            font_semibold(13.0),
-            p.ink,
-        );
+/// 0..1 transition towards `on`; instant when Windows asks for fewer animations.
+pub fn anim(ctx: &Context, id: Id, on: bool, seconds: f32) -> f32 {
+    if crate::theme::reduce_motion() {
+        f32::from(on)
+    } else {
+        ctx.animate_bool_with_time(id, on, seconds)
     }
 }
 
-pub fn caption(painter: &eframe::egui::Painter, center: Pos2, text: &str, p: &Palette) {
-    painter.text(center, Align2::CENTER_CENTER, text, font_caption(), p.muted);
+/// A section label set above a control group.
+pub fn label(painter: &Painter, left_center: Pos2, text: &str, p: &Palette) {
+    painter.text(left_center, Align2::LEFT_CENTER, text, font_semibold(12.5), p.ink_soft);
 }
 
-pub fn caption_left(painter: &eframe::egui::Painter, left_center: Pos2, text: &str, p: &Palette) {
-    painter.text(left_center, Align2::LEFT_CENTER, text, font_caption(), p.muted);
+/// Secondary text that wraps inside `width`. Returns its height.
+pub fn paragraph(painter: &Painter, pos: Pos2, text: &str, width: f32, color: Color32) -> f32 {
+    let galley = painter.layout(text.to_owned(), font(12.5), color, width);
+    let height = galley.size().y;
+    painter.galley(pos, galley, color);
+    height
 }
 
 // -------------------------------------------------------------------- buttons
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BtnStyle {
-    /// Gradient accent button used for the main action.
-    Hero,
-    /// Solid accent button.
+    /// Blue ink: the one action the screen is for.
     Primary,
-    /// Glass surface with a border.
-    Secondary,
-    /// Soft red surface.
-    Danger,
-    /// Tinted surface without a border.
+    /// Green outline: stops something that is running now.
+    Live,
+    /// A hairline border: the secondary actions.
+    Quiet,
+    /// Nothing until hovered.
     Ghost,
-    /// Transparent until hovered; used for the title-bar icons.
+    /// Title-bar icons.
     Bare,
+    /// A tinted strip with plain text: the two links under the actions.
+    Link,
 }
 
-struct Look {
-    top: Color32,
-    bottom: Color32,
-    fore: Color32,
-    border: Option<Color32>,
-    gradient: bool,
+/// What a key cap says about its hotkey.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum KeyState {
+    Normal,
+    /// No hotkey is assigned.
+    Unassigned,
+    /// The key is written down, but Windows gave it to another program.
+    Failed,
 }
 
-fn look(style: BtnStyle, enabled: bool, hover: f32, down: f32, p: &Palette) -> Look {
-    if !enabled {
-        return match style {
-            BtnStyle::Hero | BtnStyle::Primary => Look {
-                top: p.disabled_surface,
-                bottom: p.disabled_surface,
-                fore: p.disabled_ink,
-                border: None,
-                gradient: false,
-            },
-            BtnStyle::Bare => Look {
-                top: Color32::TRANSPARENT,
-                bottom: Color32::TRANSPARENT,
-                fore: p.disabled_ink,
-                border: None,
-                gradient: false,
-            },
-            BtnStyle::Ghost => Look {
-                top: p.soft,
-                bottom: p.soft,
-                fore: p.disabled_ink,
-                border: None,
-                gradient: false,
-            },
-            _ => Look {
-                top: p.card,
-                bottom: p.card,
-                fore: p.disabled_ink,
-                border: Some(p.card_border),
-                gradient: false,
-            },
-        };
+fn look(style: BtnStyle, enabled: bool, hover: f32, p: &Palette) -> (Color32, Option<Color32>, Color32) {
+    match (style, enabled) {
+        (BtnStyle::Primary, true) => (mix(p.blue, Color32::WHITE, 0.10 * hover), None, p.on_blue),
+        (BtnStyle::Primary, false) => (fade(p.ink, 0.10), None, p.ink_faint),
+        (BtnStyle::Live, true) => (fade(p.green, 0.12 * hover), Some(p.green), p.green),
+        (BtnStyle::Live, false) => (Color32::TRANSPARENT, Some(p.line), p.ink_faint),
+        (BtnStyle::Quiet, true) => (
+            fade(p.ink, 0.04 + 0.05 * hover),
+            Some(fade(p.ink, 0.24 + 0.16 * hover)),
+            p.ink,
+        ),
+        (BtnStyle::Quiet, false) => (Color32::TRANSPARENT, Some(p.line), p.ink_faint),
+        (BtnStyle::Ghost, true) => (fade(p.ink, 0.07 * hover), None, p.ink),
+        (BtnStyle::Ghost, false) => (Color32::TRANSPARENT, None, p.ink_faint),
+        (BtnStyle::Bare, true) => (fade(p.ink, 0.08 * hover), Some(p.line), p.ink),
+        (BtnStyle::Bare, false) => (Color32::TRANSPARENT, Some(p.line), p.ink_faint),
+        (BtnStyle::Link, true) => (fade(p.ink, 0.05 + 0.05 * hover), None, p.ink),
+        (BtnStyle::Link, false) => (Color32::TRANSPARENT, None, p.ink_faint),
     }
+}
 
-    match style {
-        BtnStyle::Hero => {
-            let base = mix(p.accent, Color32::WHITE, 0.10 + 0.10 * hover);
-            let bottom = mix(p.accent, p.accent2, 0.45 + 0.25 * hover);
-            let top = mix(base, Color32::WHITE, 0.10);
-            let (top, bottom) = if down > 0.5 {
-                (mix(top, Color32::BLACK, 0.06), mix(bottom, Color32::BLACK, 0.06))
-            } else {
-                (top, bottom)
-            };
-            Look {
-                top,
-                bottom,
-                fore: p.on_accent,
-                border: None,
-                gradient: true,
+pub fn text_width(painter: &Painter, text: &str, font: FontId) -> f32 {
+    painter
+        .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER)
+        .size()
+        .x
+}
+
+/// True while the user moves through the controls with the keyboard: from a
+/// Tab press until the pointer is used again.
+fn keyboard_focus(ctx: &Context) -> bool {
+    let id = Id::unique("keyboard-focus");
+    let tab = ctx.input(|i| i.key_pressed(Key::Tab));
+    let pointer = ctx.input(|i| i.pointer.any_pressed());
+    ctx.data_mut(|data| {
+        let value = if tab {
+            true
+        } else if pointer {
+            false
+        } else {
+            data.get_temp::<bool>(id).unwrap_or(false)
+        };
+        data.insert_temp(id, value);
+        value
+    })
+}
+
+/// A blue ring just outside a control: the keyboard is sitting on it.
+fn focus_ring(painter: &Painter, rect: Rect, radius: u8, amount: f32, p: &Palette) {
+    if amount < 0.01 {
+        return;
+    }
+    painter.rect_stroke(
+        rect.expand(3.0),
+        CornerRadius::same(radius.saturating_add(3)),
+        Stroke::new(1.5, fade(p.blue, amount)),
+        StrokeKind::Inside,
+    );
+}
+
+fn cap_width(painter: &Painter, name: &str) -> f32 {
+    painter
+        .layout_no_wrap(name.to_owned(), font_semibold(11.0), Color32::PLACEHOLDER)
+        .size()
+        .x
+        + 14.0
+}
+
+/// Dashed outline: the mark for something that is not there yet, a hotkey
+/// that is not assigned or a recording that is still empty.
+pub fn dashed_box(painter: &Painter, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.0, color);
+    let dash = |from: Pos2, to: Pos2| {
+        let length = to - from;
+        let total = length.length().max(1.0);
+        let step = length / total;
+        let mut at = from;
+        let mut drawn = 0.0;
+        while drawn < total {
+            let end = if drawn + 3.0 < total { at + step * 3.0 } else { to };
+            painter.line_segment([at, end], stroke);
+            at += step * 5.0;
+            drawn += 5.0;
+        }
+    };
+    dash(rect.left_top(), rect.right_top());
+    dash(rect.left_bottom(), rect.right_bottom());
+    dash(rect.left_top(), rect.left_bottom());
+    dash(rect.right_top(), rect.right_bottom());
+}
+
+fn keycap(
+    painter: &Painter,
+    rect: Rect,
+    name: &str,
+    state: KeyState,
+    on_primary: bool,
+    p: &Palette,
+) {
+    let fill = if on_primary {
+        fade(Color32::WHITE, 0.22)
+    } else {
+        fade(p.ink, 0.05)
+    };
+    painter.rect_filled(rect, CornerRadius::same(4), fill);
+    match state {
+        KeyState::Normal | KeyState::Failed => {
+            if !on_primary {
+                painter.rect_stroke(
+                    rect,
+                    CornerRadius::same(4),
+                    Stroke::new(1.0, p.line),
+                    StrokeKind::Inside,
+                );
             }
         }
-        BtnStyle::Primary => {
-            let base = mix(p.accent, p.accent2, 0.30);
-            let base = if hover > 0.0 { mix(base, Color32::WHITE, 0.14 * hover) } else { base };
-            let base = if down > 0.5 { mix(base, Color32::BLACK, 0.08) } else { base };
-            Look {
-                top: mix(base, Color32::WHITE, 0.12),
-                bottom: base,
-                fore: p.on_accent,
-                border: None,
-                gradient: true,
-            }
-        }
-        BtnStyle::Danger => Look {
-            top: mix(p.danger_soft, p.danger_hover, hover),
-            bottom: mix(p.danger_soft, p.danger_hover, hover),
-            fore: p.danger,
-            border: Some(fade(p.danger, 0.30)),
-            gradient: false,
-        },
-        BtnStyle::Ghost => Look {
-            top: mix(p.soft, p.soft_hover, hover),
-            bottom: mix(p.soft, p.soft_hover, hover),
-            fore: p.ink,
-            border: None,
-            gradient: false,
-        },
-        BtnStyle::Bare => Look {
-            top: fade(p.soft_hover, hover),
-            bottom: fade(p.soft_hover, hover),
-            fore: if hover > 0.5 { p.ink } else { p.ink },
-            border: None,
-            gradient: false,
-        },
-        BtnStyle::Secondary => Look {
-            top: mix(p.card, p.soft_hover, hover.max(0.15)),
-            bottom: mix(p.card, p.soft_hover, hover.max(0.15)),
-            fore: p.ink,
-            border: Some(mix(p.card_border, p.accent, hover * 0.35)),
-            gradient: false,
-        },
+        KeyState::Unassigned => dashed_box(
+            painter,
+            rect.shrink(0.5),
+            if on_primary { fade(p.on_blue, 0.75) } else { p.ring },
+        ),
+    }
+    let color = if on_primary {
+        p.on_blue
+    } else if state == KeyState::Unassigned {
+        p.ink_faint
+    } else {
+        p.ink
+    };
+    painter.text(rect.center(), Align2::CENTER_CENTER, name, font_semibold(11.0), color);
+    // A hotkey Windows refused is struck through: it is written down, but it will not fire.
+    if state == KeyState::Failed {
+        painter.line_segment(
+            [
+                Pos2::new(rect.left() + 4.0, rect.center().y),
+                Pos2::new(rect.right() - 4.0, rect.center().y),
+            ],
+            Stroke::new(1.5, p.red),
+        );
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn button(
+fn paint_button(
     ui: &mut Ui,
     rect: Rect,
     key: &str,
+    icon: Option<(IconKind, f32)>,
+    after: Option<IconKind>,
     text: &str,
+    hotkey: Option<(&str, KeyState)>,
     style: BtnStyle,
-    icon: Option<IconKind>,
-    icon_size: f32,
-    icon_color: Option<Color32>,
     enabled: bool,
     p: &Palette,
 ) -> Response {
@@ -189,31 +222,24 @@ pub fn button(
     let ctx = ui.ctx();
 
     let hover = if enabled {
-        ctx.animate_bool_with_time(id.with("hover"), response.hovered(), 0.14)
+        anim(ctx, id.with("hover"), response.hovered(), 0.12)
     } else {
         0.0
     };
     let down = if enabled {
-        ctx.animate_bool_with_time(id.with("down"), response.is_pointer_button_down_on(), 0.08)
+        anim(ctx, id.with("down"), response.is_pointer_button_down_on(), 0.08)
     } else {
         0.0
     };
 
-    let look = look(style, enabled, hover, down, p);
-    let scale = 1.0 - 0.015 * down;
-    let body = Rect::from_center_size(rect.center(), rect.size() * scale);
-
+    let (fill, border, fore) = look(style, enabled, hover, p);
     let painter = ui.painter();
-    if style == BtnStyle::Hero {
-        glow(painter, body, RADIUS_BUTTON, p.accent, 0.10 + 0.32 * hover);
+    // Pressing moves the surface down by a point: the cap gives a little.
+    let body = rect.translate(Vec2::new(0.0, down));
+    if fill.a() > 0 {
+        painter.rect_filled(body, CornerRadius::same(RADIUS_BUTTON), fill);
     }
-
-    if look.gradient {
-        vertical_gradient(painter, body, RADIUS_BUTTON, look.top, look.bottom);
-    } else if look.top.a() > 0 {
-        painter.rect_filled(body, CornerRadius::same(RADIUS_BUTTON), look.top);
-    }
-    if let Some(border) = look.border {
+    if let Some(border) = border {
         painter.rect_stroke(
             body,
             CornerRadius::same(RADIUS_BUTTON),
@@ -222,52 +248,133 @@ pub fn button(
         );
     }
 
-    let shift = Vec2::new(0.0, down * 0.8);
-    let color = icon_color.unwrap_or(look.fore);
-    // The crescent moon is a circle with a bite taken out, so the bite must be
-    // filled with the surface behind the icon rather than transparency.
-    let erase = if look.top.a() > 200 {
-        look.top
+    let fore = if enabled { fore } else { p.ink_faint };
+    // Links read as plain text; every real button carries its label in semibold.
+    let text_font = if style == BtnStyle::Link {
+        font(13.0)
     } else {
-        crate::theme::opaque(p.bg_top)
+        font_semibold(13.5)
     };
-    let font = font_semibold(if style == BtnStyle::Hero { 13.4 } else { 12.6 });
-    let galley = painter.layout_no_wrap(text.to_owned(), font, look.fore);
+    let galley = painter.layout_no_wrap(text.to_owned(), text_font, fore);
+    let gap = 9.0;
+    let cap = hotkey.map(|(name, _)| cap_width(painter, name)).unwrap_or(0.0);
+    let leading = icon.map(|(_, size)| size + if text.is_empty() { 0.0 } else { gap }).unwrap_or(0.0);
+    let trailing = hotkey.map(|_| gap + cap).or(after.map(|_| gap + 12.0)).unwrap_or(0.0);
+    let content = leading + galley.size().x + trailing;
+    let start = body.center().x - content * 0.5;
+    let cy = body.center().y;
 
-    match icon {
-        Some(kind) => {
-            if text.is_empty() {
-                let icon_rect = Rect::from_center_size(body.center() + shift, Vec2::splat(icon_size));
-                draw_icon(painter, icon_rect, kind, color, erase);
-            } else {
-                let gap = 9.0;
-                let total = icon_size + gap + galley.size().x;
-                let start = body.center().x - total * 0.5;
-                let icon_rect = Rect::from_center_size(
-                    Pos2::new(start + icon_size * 0.5, body.center().y) + shift,
-                    Vec2::splat(icon_size),
-                );
-                draw_icon(painter, icon_rect, kind, color, erase);
-                painter.galley(
-                    Pos2::new(
-                        start + icon_size + gap,
-                        body.center().y - galley.size().y * 0.5,
-                    ) + shift,
-                    galley,
-                    look.fore,
-                );
-            }
-        }
-        None => {
-            painter.galley(
-                body.center() - galley.size() * 0.5 + shift,
-                galley,
-                look.fore,
-            );
-        }
+    let erase = if fill.a() > 200 { fill } else { p.plate };
+    let mut x = start;
+    if let Some((kind, size)) = icon {
+        draw_icon(
+            painter,
+            Rect::from_center_size(Pos2::new(x + size * 0.5, cy), Vec2::splat(size)),
+            kind,
+            fore,
+            erase,
+        );
+        x += leading;
+    }
+    let text_width = galley.size().x;
+    painter.galley(
+        Pos2::new(x, cy - galley.size().y * 0.5),
+        galley.clone(),
+        fore,
+    );
+    if let Some((name, state)) = hotkey {
+        x += text_width + gap;
+        keycap(
+            painter,
+            Rect::from_min_size(Pos2::new(x, cy - 9.0), Vec2::new(cap, 18.0)),
+            name,
+            state,
+            style == BtnStyle::Primary && enabled,
+            p,
+        );
+    } else if let Some(kind) = after {
+        x += galley.size().x + gap;
+        draw_icon(
+            painter,
+            Rect::from_min_size(Pos2::new(x, cy - 6.0), Vec2::splat(12.0)),
+            kind,
+            fore,
+            erase,
+        );
     }
 
+    // The ring shows keyboard focus only: a click must not leave one behind.
+    let focused = enabled && keyboard_focus(ctx) && response.has_focus();
+    let ring = anim(ctx, id.with("focus"), focused, 0.10);
+    focus_ring(painter, body, RADIUS_BUTTON, ring, p);
+
     response
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn button(
+    ui: &mut Ui,
+    rect: Rect,
+    key: &str,
+    icon: Option<IconKind>,
+    text: &str,
+    style: BtnStyle,
+    enabled: bool,
+    p: &Palette,
+) -> Response {
+    paint_button(ui, rect, key, icon.map(|kind| (kind, 14.0)), None, text, None, style, enabled, p)
+}
+
+/// A link with an arrow after its label.
+pub fn link_button(
+    ui: &mut Ui,
+    rect: Rect,
+    key: &str,
+    text: &str,
+    arrow: bool,
+    enabled: bool,
+    p: &Palette,
+) -> Response {
+    paint_button(
+        ui,
+        rect,
+        key,
+        None,
+        arrow.then_some(IconKind::ArrowRight),
+        text,
+        None,
+        BtnStyle::Link,
+        enabled,
+        p,
+    )
+}
+
+/// A button that also shows the hotkey that triggers it.
+#[allow(clippy::too_many_arguments)]
+pub fn button_with_key(
+    ui: &mut Ui,
+    rect: Rect,
+    key: &str,
+    icon: Option<IconKind>,
+    text: &str,
+    hotkey: &str,
+    key_state: KeyState,
+    style: BtnStyle,
+    enabled: bool,
+    p: &Palette,
+) -> Response {
+    paint_button(
+        ui,
+        rect,
+        key,
+        icon.map(|kind| (kind, 14.0)),
+        None,
+        text,
+        Some((hotkey, key_state)),
+        style,
+        enabled,
+        p,
+    )
 }
 
 /// Square icon button used in the title bar.
@@ -280,21 +387,65 @@ pub fn icon_button(
     enabled: bool,
     p: &Palette,
 ) -> Response {
-    button(
-        ui,
-        rect,
-        key,
-        "",
-        BtnStyle::Bare,
-        Some(icon),
-        size,
-        None,
-        enabled,
-        p,
-    )
+    paint_button(ui, rect, key, Some((icon, size)), None, "", None, BtnStyle::Bare, enabled, p)
 }
 
 // --------------------------------------------------------------------- inputs
+
+/// A row of mutually exclusive options where one is pressed down and the
+/// others stand up. Returns the index that was clicked.
+pub fn segmented(
+    ui: &mut Ui,
+    rect: Rect,
+    key: &str,
+    options: &[&str],
+    selected: usize,
+    enabled: bool,
+    p: &Palette,
+) -> Option<usize> {
+    let mut clicked = None;
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(RADIUS_CONTROL), if enabled { p.insert } else { p.plate });
+    painter.rect_stroke(rect, CornerRadius::same(RADIUS_CONTROL), Stroke::new(1.0, p.line), StrokeKind::Inside);
+
+    let inner = rect.shrink(3.0);
+    let width = inner.width() / options.len().max(1) as f32;
+    for (index, option) in options.iter().enumerate() {
+        let part = Rect::from_min_size(
+            Pos2::new(inner.left() + index as f32 * width, inner.top()),
+            Vec2::new(width, inner.height()),
+        );
+        let id = Id::unique(("segment", key, index));
+        let sense = if enabled { Sense::click() } else { Sense::hover() };
+        let response = ui.interact(part, id, sense);
+        let on = index == selected;
+        let hover = if enabled && !on {
+            anim(ui.ctx(), id.with("hover"), response.hovered(), 0.10)
+        } else {
+            0.0
+        };
+
+        if on {
+            painter.rect_filled(part, CornerRadius::same(6), if enabled { p.blue } else { fade(p.ink, 0.14) });
+        } else if hover > 0.01 {
+            painter.rect_filled(part, CornerRadius::same(6), fade(p.ink, 0.07 * hover));
+        }
+        let color = match (on, enabled) {
+            (true, true) => p.on_blue,
+            (true, false) => p.ink_faint,
+            (false, true) => p.ink,
+            (false, false) => p.ink_faint,
+        };
+        painter.text(part.center(), Align2::CENTER_CENTER, *option, font_semibold(12.5), color);
+        let focused = enabled && keyboard_focus(ui.ctx()) && response.has_focus();
+        focus_ring(painter, part, 6, anim(ui.ctx(), id.with("focus"), focused, 0.10), p);
+
+        if response.clicked() {
+            clicked = Some(index);
+        }
+    }
+    clicked
+}
 
 pub fn radio(
     ui: &mut Ui,
@@ -308,11 +459,10 @@ pub fn radio(
     let id = Id::unique(("radio", key));
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let response = ui.interact(rect, id, sense);
-    let ctx = ui.ctx();
 
-    let sel = ctx.animate_bool_with_time(id.with("sel"), selected, 0.16);
+    let sel = anim(ui.ctx(), id.with("sel"), selected, 0.14);
     let hover = if enabled {
-        ctx.animate_bool_with_time(id.with("hover"), response.hovered(), 0.12)
+        anim(ui.ctx(), id.with("hover"), response.hovered(), 0.10)
     } else {
         0.0
     };
@@ -322,41 +472,36 @@ pub fn radio(
         painter.rect_filled(
             rect.expand2(Vec2::new(7.0, 2.0)),
             CornerRadius::same(8),
-            fade(p.soft_hover, hover),
+            fade(p.ink, 0.06 * hover),
         );
     }
 
     let diameter = 16.0;
-    let circle = Rect::from_center_size(
-        Pos2::new(rect.left() + 1.0 + diameter * 0.5, rect.center().y),
-        Vec2::splat(diameter),
-    );
-
-    painter.circle_filled(
-        circle.center(),
-        diameter * 0.5,
-        if enabled { p.field } else { p.soft },
-    );
+    let center = Pos2::new(rect.left() + 1.0 + diameter * 0.5, rect.center().y);
     painter.circle_stroke(
-        circle.center(),
-        diameter * 0.5 - 0.8,
-        Stroke::new(1.6, mix(p.field_border, p.accent, sel)),
+        center,
+        diameter * 0.5 - 0.75,
+        Stroke::new(1.5, mix(if enabled { p.ring } else { p.line }, p.blue, sel)),
     );
     if sel > 0.01 {
-        painter.circle_filled(circle.center(), 4.4 * sel, fade(p.accent, 0.35 + 0.65 * sel));
+        painter.circle_filled(center, 4.5 * sel, fade(p.blue, sel));
     }
 
-    if !text.is_empty() {
-        let color = if enabled { p.ink } else { p.muted };
-        painter.text(
-            Pos2::new(circle.right() + 9.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            text,
-            font_body(),
-            color,
-        );
-    }
-
+    painter.text(
+        Pos2::new(center.x + diameter * 0.5 + 9.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        font(13.5),
+        if enabled { p.ink } else { p.ink_faint },
+    );
+    let focused = enabled && keyboard_focus(ui.ctx()) && response.has_focus();
+    focus_ring(
+        painter,
+        rect.expand2(Vec2::new(7.0, 2.0)),
+        8,
+        anim(ui.ctx(), id.with("focus"), focused, 0.10),
+        p,
+    );
     response
 }
 
@@ -372,11 +517,10 @@ pub fn checkbox(
     let id = Id::unique(("checkbox", key));
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let response = ui.interact(rect, id, sense);
-    let ctx = ui.ctx();
 
-    let t = ctx.animate_bool_with_time(id.with("check"), checked, 0.16);
+    let on = anim(ui.ctx(), id.with("check"), checked, 0.14);
     let hover = if enabled {
-        ctx.animate_bool_with_time(id.with("hover"), response.hovered(), 0.12)
+        anim(ui.ctx(), id.with("hover"), response.hovered(), 0.10)
     } else {
         0.0
     };
@@ -386,124 +530,149 @@ pub fn checkbox(
         painter.rect_filled(
             rect.expand2(Vec2::new(7.0, 2.0)),
             CornerRadius::same(8),
-            fade(p.soft_hover, hover),
+            fade(p.ink, 0.06 * hover),
         );
     }
 
     let size = 18.0;
-    let box_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 1.0 + size * 0.5, rect.center().y),
-        Vec2::splat(size),
-    );
-
-    painter.rect_filled(
-        box_rect,
-        CornerRadius::same(5),
-        if enabled {
-            mix(p.field, p.accent, t)
-        } else {
-            p.soft
-        },
-    );
+    let box_rect = Rect::from_min_size(Pos2::new(rect.left() + 1.0, rect.center().y - size * 0.5), Vec2::splat(size));
+    painter.rect_filled(box_rect, CornerRadius::same(5), if enabled { p.insert } else { p.plate });
     painter.rect_stroke(
         box_rect,
         CornerRadius::same(5),
-        Stroke::new(
-            1.6,
-            mix(if enabled { p.field_border } else { p.card_border }, p.accent, t),
-        ),
+        Stroke::new(1.5, mix(if enabled { p.ring } else { p.line }, p.blue, on)),
         StrokeKind::Inside,
     );
-
-    if t > 0.05 {
-        let points = vec![
-            Pos2::new(box_rect.left() + size * 0.24, box_rect.top() + size * 0.52),
-            Pos2::new(box_rect.left() + size * 0.44, box_rect.top() + size * 0.72),
-            Pos2::new(box_rect.left() + size * 0.78, box_rect.top() + size * 0.30),
-        ];
+    if on > 0.05 {
+        painter.rect_filled(box_rect.shrink(1.5), CornerRadius::same(4), fade(p.blue, on));
+        let (l, t) = (box_rect.left(), box_rect.top());
         painter.add(Shape::line(
-            points,
-            Stroke::new(2.2, fade(p.on_accent, t)),
+            vec![
+                Pos2::new(l + size * 0.27, t + size * 0.53),
+                Pos2::new(l + size * 0.44, t + size * 0.70),
+                Pos2::new(l + size * 0.74, t + size * 0.33),
+            ],
+            Stroke::new(2.0, fade(p.on_blue, on)),
         ));
     }
 
-    let color = if enabled { p.ink } else { p.muted };
     painter.text(
         Pos2::new(box_rect.right() + 10.0, rect.center().y),
         Align2::LEFT_CENTER,
         text,
-        font_body(),
-        color,
+        font(13.5),
+        if enabled { p.ink } else { p.ink_faint },
     );
-
+    let focused = enabled && keyboard_focus(ui.ctx()) && response.has_focus();
+    focus_ring(
+        painter,
+        rect.expand2(Vec2::new(7.0, 2.0)),
+        8,
+        anim(ui.ctx(), id.with("focus"), focused, 0.10),
+        p,
+    );
     response
 }
 
-pub fn select_field(
+/// Keeps an unsigned decimal number of at most nine digits.
+fn keep_digits(text: &mut String) {
+    text.retain(|c| c.is_ascii_digit());
+    if text.len() > 9 {
+        text.truncate(9);
+    }
+}
+
+/// Same, but keeps a leading minus: monitors left of or above the primary one
+/// have negative screen coordinates.
+fn keep_signed(text: &mut String) {
+    let negative = text.starts_with('-');
+    keep_digits(text);
+    if negative {
+        text.insert(0, '-');
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn field(
     ui: &mut Ui,
     rect: Rect,
     key: &str,
-    text: &str,
-    open: bool,
+    text: &mut String,
     enabled: bool,
     p: &Palette,
+    filter: fn(&mut String),
+    size: f32,
+    unit: Option<&str>,
 ) -> Response {
-    let id = Id::unique(("select", key));
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let response = ui.interact(rect, id, sense);
-    let ctx = ui.ctx();
-
-    let hover = if enabled {
-        ctx.animate_bool_with_time(id.with("hover"), response.hovered(), 0.14)
-    } else {
-        0.0
-    };
-    let open_t = ctx.animate_bool_with_time(id.with("open"), open, 0.18);
-
-    let painter = ui.painter();
+    let painter = ui.painter().clone();
     painter.rect_filled(
         rect,
         CornerRadius::same(RADIUS_CONTROL),
-        if enabled { p.field } else { p.soft },
+        if enabled { p.insert } else { fade(p.ink, 0.06) },
     );
 
-    let active = (hover.max(open_t) * 0.75).clamp(0.0, 1.0);
-    let border = mix(p.field_border, p.border_focus, active);
+    let response = if enabled {
+        let number_font = font_semibold(size);
+        let number = painter.layout_no_wrap(text.clone(), number_font.clone(), Color32::PLACEHOLDER);
+        let unit_galley = unit.map(|unit| painter.layout_no_wrap(unit.to_owned(), font(12.0), Color32::PLACEHOLDER));
+        let unit_width = unit_galley.as_ref().map_or(0.0, |galley| galley.size().x + 6.0);
+        // The number and its unit are centred as one pair. An empty field keeps
+        // a minimum width, so there is still something to click into.
+        let edit_width = (number.size().x + 3.0).max(28.0);
+        let start = rect.center().x - (edit_width + unit_width) * 0.5;
+        let line = painter
+            .layout_no_wrap("0".to_owned(), number_font.clone(), Color32::PLACEHOLDER)
+            .size()
+            .y
+            + 4.0;
+        let inner = Rect::from_min_max(
+            Pos2::new(start, rect.center().y - line * 0.5),
+            Pos2::new(start + edit_width, rect.center().y + line * 0.5),
+        );
+        let response = ui.put(
+            inner,
+            TextEdit::singleline(text)
+                .id(Id::unique(("edit", key)))
+                .frame(Frame::NONE)
+                .align(Align2::LEFT_CENTER)
+                .font(number_font)
+                .text_color(p.ink)
+                .margin(Margin::symmetric(0, 2)),
+        );
+        filter(text);
+        if let Some(unit) = unit_galley {
+            // The unit follows the number itself; only an empty field keeps
+            // the minimum box between them.
+            let after = (number.size().x + 6.0).max(edit_width);
+            painter.galley(
+                Pos2::new(start + after, rect.center().y - unit.size().y * 0.5),
+                unit,
+                p.ink_soft,
+            );
+        }
+        response
+    } else {
+        painter.text(rect.center(), Align2::CENTER_CENTER, text.as_str(), font_semibold(size), p.ink_faint);
+        ui.interact(rect, Id::unique(("field", key)), Sense::hover())
+    };
+
+    let focus = if enabled {
+        anim(ui.ctx(), Id::unique(("field", key, "focus")), response.has_focus(), 0.12)
+    } else {
+        0.0
+    };
     painter.rect_stroke(
         rect,
         CornerRadius::same(RADIUS_CONTROL),
-        Stroke::new(1.0 + 0.6 * active, border),
+        Stroke::new(1.0 + 0.5 * focus, mix(p.line, p.blue, focus)),
         StrokeKind::Inside,
     );
-    if active > 0.05 {
-        glow(painter, rect, RADIUS_CONTROL, p.accent, 0.16 * active);
-    }
-
-    painter.text(
-        Pos2::new(rect.left() + 13.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        text,
-        font_body(),
-        if enabled { p.ink } else { p.muted },
-    );
-
-    let c = Pos2::new(rect.right() - 17.0, rect.center().y);
-    let color = mix(p.muted, p.accent, active);
-    let stroke = Stroke::new(1.7, color);
-    let angle = std::f32::consts::PI * open_t;
-    let (sin, cos) = angle.sin_cos();
-    let rotate = |p: Pos2| {
-        let d = p - c;
-        c + Vec2::new(d.x * cos - d.y * sin, d.x * sin + d.y * cos)
-    };
-    let a = rotate(c + Vec2::new(-4.5, -2.0));
-    let b = rotate(c + Vec2::new(0.0, 2.5));
-    let d = rotate(c + Vec2::new(4.5, -2.0));
-    painter.add(Shape::line(vec![a, b, d], stroke));
 
     response
 }
 
+/// Numeric field with an optional unit set after the number.
+#[allow(clippy::too_many_arguments)]
 pub fn number_field(
     ui: &mut Ui,
     rect: Rect,
@@ -511,256 +680,152 @@ pub fn number_field(
     text: &mut String,
     enabled: bool,
     p: &Palette,
+    size: f32,
+    unit: Option<&str>,
 ) -> Response {
-    let painter = ui.painter().clone();
-    painter.rect_filled(
-        rect,
-        CornerRadius::same(RADIUS_CONTROL),
-        if enabled { p.field } else { p.soft },
-    );
-
-    let response = if enabled {
-        let inner = Rect::from_min_max(
-            Pos2::new(rect.left() + 8.0, rect.center().y - 10.0),
-            Pos2::new(rect.right() - 8.0, rect.center().y + 10.0),
-        );
-        let response = ui.put(
-            inner,
-            TextEdit::singleline(text)
-                .frame(eframe::egui::Frame::NONE)
-                .align(Align2::CENTER_CENTER)
-                .font(font_field())
-                .text_color(p.ink)
-                .margin(Margin::symmetric(0, 2)),
-        );
-        text.retain(|c| c.is_ascii_digit());
-        if text.len() > 9 {
-            text.truncate(9);
-        }
-        response
-    } else {
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            text.as_str(),
-            font_field(),
-            p.muted,
-        );
-        ui.interact(rect, Id::unique(("number", key)), Sense::hover())
-    };
-
-    let focus = if enabled {
-        ui.ctx()
-            .animate_bool_with_time(Id::unique(("number", key, "focus")), response.has_focus(), 0.14)
-    } else {
-        0.0
-    };
-    let border = mix(p.field_border, p.border_focus, focus);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(RADIUS_CONTROL),
-        Stroke::new(1.0 + 0.6 * focus, border),
-        StrokeKind::Inside,
-    );
-    if focus > 0.02 {
-        glow(&painter, rect, RADIUS_CONTROL, p.accent, 0.18 * focus);
-    }
-
-    response
+    field(ui, rect, key, text, enabled, p, keep_digits, size, unit)
 }
 
-/// Numeric field with the little up/down arrows on the right.
-/// Returns the response plus a requested +/-1 step.
-pub fn spin_field(
+/// Number field for a screen coordinate; the value may be negative.
+pub fn coord_field(
     ui: &mut Ui,
     rect: Rect,
     key: &str,
     text: &mut String,
     enabled: bool,
     p: &Palette,
-) -> (Response, i32) {
-    let painter = ui.painter().clone();
-    painter.rect_filled(
-        rect,
-        CornerRadius::same(RADIUS_CONTROL),
-        if enabled { p.field } else { p.soft },
-    );
-
-    let mut delta = 0;
-    let up_rect = Rect::from_min_max(
-        Pos2::new(rect.right() - 30.0, rect.top()),
-        Pos2::new(rect.right(), rect.center().y),
-    );
-    let down_rect = Rect::from_min_max(
-        Pos2::new(rect.right() - 30.0, rect.center().y),
-        Pos2::new(rect.right(), rect.bottom()),
-    );
-
-    let up_resp = ui.interact(
-        up_rect,
-        Id::unique(("spin-up", key)),
-        if enabled { Sense::click() } else { Sense::hover() },
-    );
-    let down_resp = ui.interact(
-        down_rect,
-        Id::unique(("spin-down", key)),
-        if enabled { Sense::click() } else { Sense::hover() },
-    );
-
-    if enabled && up_resp.clicked() {
-        delta += 1;
-    }
-    if enabled && down_resp.clicked() {
-        delta -= 1;
-    }
-
-    let response = if enabled {
-        let inner = Rect::from_min_max(
-            Pos2::new(rect.left() + 10.0, rect.center().y - 10.0),
-            Pos2::new(rect.right() - 34.0, rect.center().y + 10.0),
-        );
-        let response = ui.put(
-            inner,
-            TextEdit::singleline(text)
-                .frame(eframe::egui::Frame::NONE)
-                .align(Align2::RIGHT_CENTER)
-                .font(font_field())
-                .text_color(p.ink)
-                .margin(Margin::symmetric(0, 2)),
-        );
-        text.retain(|c| c.is_ascii_digit());
-        if text.len() > 9 {
-            text.truncate(9);
-        }
-        if response.has_focus() {
-            if ui.input(|i| i.key_pressed(eframe::egui::Key::ArrowUp)) {
-                delta += 1;
-            }
-            if ui.input(|i| i.key_pressed(eframe::egui::Key::ArrowDown)) {
-                delta -= 1;
-            }
-        }
-        response
-    } else {
-        painter.text(
-            Pos2::new(rect.right() - 36.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            text.as_str(),
-            font_field(),
-            p.muted,
-        );
-        ui.interact(rect, Id::unique(("spin-field", key)), Sense::hover())
-    };
-
-    let focus = if enabled {
-        ui.ctx()
-            .animate_bool_with_time(Id::unique(("spin", key, "focus")), response.has_focus(), 0.14)
-    } else {
-        0.0
-    };
-
-    let cx = rect.right() - 15.0;
-    let w = 5.0;
-    let h = 3.2;
-    let up_color = if !enabled {
-        p.disabled_ink
-    } else if up_resp.hovered() {
-        p.accent
-    } else {
-        p.muted
-    };
-    let down_color = if !enabled {
-        p.disabled_ink
-    } else if down_resp.hovered() {
-        p.accent
-    } else {
-        p.muted
-    };
-
-    let up_y = rect.center().y - 6.0;
-    painter.add(Shape::convex_polygon(
-        vec![
-            Pos2::new(cx, up_y - h * 0.5),
-            Pos2::new(cx - w, up_y + h * 0.5),
-            Pos2::new(cx + w, up_y + h * 0.5),
-        ],
-        up_color,
-        Stroke::NONE,
-    ));
-    let down_y = rect.center().y + 6.0;
-    painter.add(Shape::convex_polygon(
-        vec![
-            Pos2::new(cx, down_y + h * 0.5),
-            Pos2::new(cx - w, down_y - h * 0.5),
-            Pos2::new(cx + w, down_y - h * 0.5),
-        ],
-        down_color,
-        Stroke::NONE,
-    ));
-
-    let border = mix(p.field_border, p.border_focus, focus);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(RADIUS_CONTROL),
-        Stroke::new(1.0 + 0.6 * focus, border),
-        StrokeKind::Inside,
-    );
-    if focus > 0.02 {
-        glow(&painter, rect, RADIUS_CONTROL, p.accent, 0.18 * focus);
-    }
-
-    (response, delta)
+) -> Response {
+    field(ui, rect, key, text, enabled, p, keep_signed, 16.0, None)
 }
 
-/// Key capture field for the hotkey dialogs.
+/// Key capture field for the hotkey dialogs. While `listening`, a caret waits
+/// after the key that is set.
 pub fn key_field(
     ui: &mut Ui,
     rect: Rect,
     key: &str,
     text: &str,
-    focused: bool,
+    listening: bool,
     p: &Palette,
 ) -> Response {
     let id = Id::unique(("key-field", key));
     let response = ui.interact(rect, id, Sense::click());
-    let ctx = ui.ctx();
 
-    let focus = ctx.animate_bool_with_time(id.with("focus"), focused, 0.18);
-    let hover = ctx.animate_bool_with_time(id.with("hover"), response.hovered(), 0.12);
-    let pulse = if focused {
-        0.5 + 0.5 * (ctx.input(|i| i.time) as f32 * 4.0).sin()
-    } else {
-        0.0
-    };
-
+    let on = anim(ui.ctx(), id.with("on"), listening, 0.14);
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(RADIUS_CONTROL), p.field);
+    painter.rect_filled(rect, CornerRadius::same(RADIUS_CONTROL), p.insert);
     painter.rect_stroke(
         rect,
         CornerRadius::same(RADIUS_CONTROL),
-        Stroke::new(
-            1.0 + 0.7 * focus,
-            mix(p.field_border, p.border_focus, focus.max(hover * 0.5)),
-        ),
+        Stroke::new(1.0 + 0.5 * on, mix(p.line, p.blue, on)),
         StrokeKind::Inside,
     );
-    if focus > 0.02 {
-        glow(painter, rect, RADIUS_CONTROL, p.accent, 0.10 + 0.18 * focus * pulse);
+
+    let fore = mix(p.ink, p.blue, on);
+    let galley = painter.layout_no_wrap(text.to_owned(), font_semibold(15.0), fore);
+    let caret = if listening { 10.0 } else { 0.0 };
+    let start = rect.center().x - (galley.size().x + caret) * 0.5;
+    let caret_x = start + galley.size().x + 6.0;
+    painter.galley(Pos2::new(start, rect.center().y - galley.size().y * 0.5), galley, fore);
+    if listening {
+        let time = ui.ctx().input(|i| i.time);
+        let visible = crate::theme::reduce_motion() || (time * 1.6).fract() < 0.6;
+        if visible {
+            painter.line_segment(
+                [
+                    Pos2::new(caret_x, rect.center().y - 8.0),
+                    Pos2::new(caret_x, rect.center().y + 8.0),
+                ],
+                Stroke::new(1.5, p.blue),
+            );
+        }
     }
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        font_semibold(14.0),
-        p.ink,
-    );
 
     response
 }
 
+/// The refill gauge: `left` is the share of a fixed run that is still ahead.
+/// `visible` is 0..1; the tube fades with it when the repeat mode changes.
+#[allow(clippy::too_many_arguments)]
+pub fn ink_tube(ui: &mut Ui, rect: Rect, key: &str, left: f32, tip: String, visible: f32, p: &Palette) {
+    let response = ui.interact(rect.expand2(Vec2::new(0.0, 5.0)), Id::unique(("tube", key)), Sense::hover());
+    if visible < 0.01 {
+        return;
+    }
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(5), fade(fade(p.ink, 0.10), visible));
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0, fade(fade(p.ink, 0.30), visible)),
+        StrokeKind::Inside,
+    );
+    let fill = Rect::from_min_max(
+        rect.min + Vec2::new(2.0, 2.0),
+        Pos2::new(
+            rect.left() + 2.0 + (rect.width() - 4.0) * left.clamp(0.0, 1.0),
+            rect.bottom() - 2.0,
+        ),
+    );
+    if fill.width() > 1.0 {
+        painter.rect_filled(fill, CornerRadius::same(3), fade(p.blue, visible));
+    }
+    let _ = response.on_hover_text(tip);
+}
+
+// ------------------------------------------------------------------ the ruler
+
+/// One tick of ink on the ruler, `at` from 0 (left) to 1 (right).
+pub struct Tick {
+    pub at: f32,
+    pub color: Color32,
+    pub tall: bool,
+}
+
+/// The signature of the design: a printed hairline under the title bar that
+/// collects a tick of ink for every click, in the ink that names the state.
+pub fn ink_ruler(painter: &Painter, rect: Rect, p: &Palette, ticks: &[Tick], playhead: Option<f32>) {
+    let top = rect.top();
+    let printed = fade(p.ink, 0.18);
+    let mut x = rect.left();
+    while x <= rect.right() + 0.5 {
+        painter.line_segment([Pos2::new(x, top), Pos2::new(x, top + 4.0)], Stroke::new(1.0, printed));
+        x += 24.0;
+    }
+    painter.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, fade(p.ink, 0.26)));
+
+    for tick in ticks {
+        // Ink sits on whole pixels: a tick spread across two looks faded.
+        let x = (rect.left() + tick.at.clamp(0.0, 1.0) * (rect.width() - 2.0)).floor() + 1.0;
+        let height = if tick.tall { 9.0 } else { 4.0 };
+        painter.line_segment([Pos2::new(x, top), Pos2::new(x, top + height)], Stroke::new(2.0, tick.color));
+    }
+
+    if let Some(at) = playhead {
+        let x = rect.left() + at.clamp(0.0, 1.0) * rect.width();
+        painter.line_segment(
+            [Pos2::new(x, top - 3.0), Pos2::new(x, top + 10.0)],
+            Stroke::new(2.0, p.green),
+        );
+    }
+}
+
+/// The state lamp. `None` is a resting ring.
+pub fn led(painter: &Painter, center: Pos2, color: Option<Color32>, p: &Palette) {
+    match color {
+        Some(color) => {
+            painter.circle_filled(center, 4.0, color);
+        }
+        None => {
+            painter.circle_stroke(center, 3.5, Stroke::new(1.5, p.ring));
+        }
+    }
+}
+
 // ---------------------------------------------------------------------- tiles
 
-/// Large record/play tile with a round icon badge and a caption.
+/// One of the two large selectors on the record screen. While it is active it
+/// fills with its own ink.
 #[allow(clippy::too_many_arguments)]
 pub fn tile(
     ui: &mut Ui,
@@ -769,7 +834,7 @@ pub fn tile(
     icon: IconKind,
     title: &str,
     subtitle: &str,
-    tint: Color32,
+    ink: Color32,
     active: bool,
     enabled: bool,
     p: &Palette,
@@ -777,87 +842,58 @@ pub fn tile(
     let id = Id::unique(("tile", key));
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let response = ui.interact(rect, id, sense);
-    let ctx = ui.ctx();
 
     let hover = if enabled {
-        ctx.animate_bool_with_time(id.with("hover"), response.hovered(), 0.16)
+        anim(ui.ctx(), id.with("hover"), response.hovered(), 0.12)
     } else {
         0.0
     };
-    let down = if enabled {
-        ctx.animate_bool_with_time(id.with("down"), response.is_pointer_button_down_on(), 0.08)
-    } else {
-        0.0
-    };
-    let active_t = ctx.animate_bool_with_time(id.with("active"), active, 0.25);
-
-    let lift = -2.0 * hover + 1.0 * down;
-    let body = rect.translate(Vec2::new(0.0, lift));
-    let pulse = 0.5 + 0.5 * (ctx.input(|i| i.time) as f32 * 3.2).sin();
-    let tint_strength = (0.10 * active_t + 0.06 * hover).clamp(0.0, 0.2);
+    let on = anim(ui.ctx(), id.with("on"), active, 0.16);
 
     let painter = ui.painter();
-    soft_shadow(painter, body, RADIUS_CARD, p.shadow, 12.0, 5.0);
-    if active_t > 0.01 {
-        glow(painter, body, RADIUS_CARD, tint, active_t * (0.20 + 0.14 * pulse));
-    }
-    painter.rect_filled(
-        body,
-        CornerRadius::same(RADIUS_CARD),
-        mix(p.card, mix(p.card, tint, 0.18), active_t.max(hover * 0.6)),
-    );
+    let fill = mix(fade(p.ink, 0.04 + 0.05 * hover), ink, on);
+    painter.rect_filled(rect, CornerRadius::same(14), fill);
     painter.rect_stroke(
-        body,
-        CornerRadius::same(RADIUS_CARD),
-        Stroke::new(1.0, mix(p.card_border, fade(tint, 0.55), active_t.max(hover * 0.4))),
+        rect,
+        CornerRadius::same(14),
+        Stroke::new(1.0, mix(fade(p.ink, 0.20 + 0.15 * hover), ink, on)),
         StrokeKind::Inside,
     );
-    painter.line_segment(
-        [
-            Pos2::new(body.left() + 18.0, body.top() + 0.5),
-            Pos2::new(body.right() - 18.0, body.top() + 0.5),
-        ],
-        Stroke::new(1.0, fade(p.card_highlight, 0.30)),
-    );
 
-    let badge_r = 30.0;
-    let badge = Rect::from_center_size(
-        Pos2::new(body.center().x, body.top() + 66.0),
-        Vec2::splat(badge_r * 2.0),
+    let fore = if enabled { mix(p.ink, p.on_live, on) } else { p.ink_faint };
+    let soft = if enabled { mix(p.ink_soft, fade(p.on_live, 0.82), on) } else { p.ink_faint };
+    let icon_color = if enabled { mix(ink, p.on_live, on) } else { p.ink_faint };
+
+    // The ring, the title and the subtitle sit centred in the tile's height.
+    let ring = Rect::from_center_size(
+        Pos2::new(rect.center().x, rect.top() + rect.height() * 0.40),
+        Vec2::splat(48.0),
     );
-    painter.circle_filled(
-        badge.center(),
-        badge_r,
-        mix(fade(tint, 0.13), fade(tint, 0.22), active_t.max(hover * 0.5)),
+    painter.circle_stroke(ring.center(), 24.0, Stroke::new(1.5, icon_color));
+    draw_icon(
+        painter,
+        Rect::from_center_size(ring.center(), Vec2::splat(20.0)),
+        icon,
+        icon_color,
+        fill,
     );
-    painter.circle_stroke(
-        badge.center(),
-        badge_r,
-        Stroke::new(1.0, fade(tint, 0.30 + 0.25 * active_t)),
-    );
-    let icon_rect = Rect::from_center_size(
-        badge.center() - Vec2::new(0.0, tint_strength * 0.0),
-        Vec2::splat(24.0),
-    );
-    draw_icon(painter, icon_rect, icon, tint, mix(p.card, tint, 0.13));
 
     painter.text(
-        Pos2::new(body.center().x, body.top() + 116.0),
+        Pos2::new(rect.center().x, ring.center().y + 40.0),
         Align2::CENTER_CENTER,
         title,
-        font_semibold(15.0),
-        if enabled { p.ink } else { p.muted },
+        font_semibold(14.0),
+        fore,
     );
-
-    let galley = painter.layout(subtitle.to_owned(), font_small(), p.muted, body.width() - 34.0);
-    painter.galley(
-        Pos2::new(
-            body.center().x - galley.size().x * 0.5,
-            body.top() + 132.0,
-        ),
-        galley,
-        p.muted,
+    painter.text(
+        Pos2::new(rect.center().x, ring.center().y + 62.0),
+        Align2::CENTER_CENTER,
+        subtitle,
+        font(12.0),
+        soft,
     );
+    let focused = enabled && keyboard_focus(ui.ctx()) && response.has_focus();
+    focus_ring(painter, rect, 14, anim(ui.ctx(), id.with("focus"), focused, 0.10), p);
 
     response
 }
@@ -901,69 +937,48 @@ impl MenuItem {
     fn height(&self) -> f32 {
         match self.kind {
             ItemKind::Separator => 10.0,
-            _ => 32.0,
+            _ => 30.0,
         }
     }
 }
 
-/// Draws a themed popup menu below (or above) the anchor.
-/// `appear` fades and slides the menu in (0..1).
-/// Returns the clicked item index and the popup rectangle.
-pub fn popup_menu(
-    ctx: &Context,
-    id: Id,
-    anchor: Rect,
-    width: f32,
-    items: &[MenuItem],
-    appear: f32,
-    p: &Palette,
-) -> (Option<usize>, Rect) {
-    let screen = ctx.viewport_rect();
-    let pad = 6.0;
-    let mut height = pad * 2.0;
-    for item in items {
-        height += item.height();
+/// Where a menu opens: under the anchor, or above it when the window ends first.
+/// `bounds` is the strip the menu has to stay inside; horizontally that is the
+/// window without its side margins.
+pub fn menu_rect(anchor: Rect, items: &[MenuItem], width: f32, bounds: Rect) -> Rect {
+    let height = 12.0 + items.iter().map(|item| item.height()).sum::<f32>();
+    let mut top = anchor.bottom() + 6.0;
+    if top + height > bounds.bottom() - 8.0 {
+        top = (anchor.top() - 6.0 - height).max(bounds.top() + 8.0);
     }
-
-    let mut position = Pos2::new(anchor.left(), anchor.bottom() + 6.0);
-    if position.y + height > screen.bottom() - 8.0 {
-        position.y = (anchor.top() - 6.0 - height).max(screen.top() + 8.0);
+    let mut left = anchor.left();
+    if left + width > bounds.right() {
+        // Hang it from the anchor's right edge instead of the window's.
+        left = anchor.right() - width;
     }
-    position.x = position
-        .x
-        .min(screen.right() - width - 8.0)
-        .max(screen.left() + 8.0);
+    Rect::from_min_size(Pos2::new(left.max(bounds.left()), top), Vec2::new(width, height))
+}
 
-    let slide = (1.0 - appear) * 8.0;
-    let rect = Rect::from_min_size(position + Vec2::new(0.0, slide), Vec2::new(width, height));
+/// Draws the popup at `rect`. Returns the index of the item that was clicked.
+pub fn popup_menu(ctx: &Context, id: Id, rect: Rect, items: &[MenuItem], p: &Palette) -> Option<usize> {
     let mut clicked = None;
+    let width = rect.width();
 
     Area::new(id)
         .order(Order::Foreground)
-        .fixed_pos(position)
+        .fixed_pos(rect.min)
         .interactable(true)
         .show(ctx, |ui| {
-            ui.set_opacity(appear);
+            // The area's own rect would be empty: nothing is allocated inside it.
+            ui.expand_to_include_rect(rect);
             let painter = ui.painter();
-            soft_shadow(painter, rect, 12, p.shadow, 16.0, 7.0);
-            painter.rect_filled(rect, CornerRadius::same(12), p.popup);
-            painter.rect_stroke(
-                rect,
-                CornerRadius::same(12),
-                Stroke::new(1.0, p.card_border),
-                StrokeKind::Inside,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(rect.left() + 14.0, rect.top() + 0.5),
-                    Pos2::new(rect.right() - 14.0, rect.top() + 0.5),
-                ],
-                Stroke::new(1.0, fade(p.card_highlight, 0.28)),
-            );
+            soft_shadow(painter, rect, 10, p.shadow);
+            painter.rect_filled(rect, CornerRadius::same(10), p.plate);
+            painter.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, p.line), StrokeKind::Inside);
 
-            let mut y = rect.top() + pad;
+            let mut y = rect.top() + 6.0;
             for (index, item) in items.iter().enumerate() {
-                let item_height = item.height();
+                let height = item.height();
                 match item.kind {
                     ItemKind::Separator => {
                         painter.line_segment(
@@ -971,65 +986,43 @@ pub fn popup_menu(
                                 Pos2::new(rect.left() + 12.0, y + 5.0),
                                 Pos2::new(rect.right() - 12.0, y + 5.0),
                             ],
-                            Stroke::new(1.0, p.card_border),
+                            Stroke::new(1.0, p.line),
                         );
                     }
                     ItemKind::Action | ItemKind::Check(_) => {
                         let row = Rect::from_min_size(
-                            Pos2::new(rect.left() + pad, y),
-                            Vec2::new(width - pad * 2.0, item_height),
+                            Pos2::new(rect.left() + 6.0, y),
+                            Vec2::new(width - 12.0, height),
                         );
-                        let response =
-                            ui.interact(row, Id::unique((id, "row", index)), Sense::click());
-                        let hover = ctx.animate_bool_with_time(
-                            Id::unique((id, "row-hover", index)),
-                            response.hovered(),
-                            0.10,
-                        );
+                        let response = ui.interact(row, Id::unique((id, "row", index)), Sense::click());
+                        let hover = anim(ctx, Id::unique((id, "row-hover", index)), response.hovered(), 0.10);
                         if hover > 0.01 {
-                            painter.rect_filled(
-                                row,
-                                CornerRadius::same(8),
-                                fade(p.soft_hover, hover.max(0.15)),
-                            );
+                            painter.rect_filled(row, CornerRadius::same(6), fade(p.ink, 0.08 * hover));
                         }
 
-                        let (text_left, color) = match item.kind {
+                        let text_left = match item.kind {
                             ItemKind::Check(true) => {
-                                let size = 14.0;
-                                let check_rect = Rect::from_center_size(
-                                    Pos2::new(row.left() + 17.0, row.center().y),
-                                    Vec2::splat(size),
-                                );
+                                let (l, t) = (row.left() + 11.0, row.center().y - 7.0);
                                 painter.add(Shape::line(
                                     vec![
-                                        Pos2::new(
-                                            check_rect.left() + size * 0.12,
-                                            check_rect.top() + size * 0.52,
-                                        ),
-                                        Pos2::new(
-                                            check_rect.left() + size * 0.40,
-                                            check_rect.top() + size * 0.78,
-                                        ),
-                                        Pos2::new(
-                                            check_rect.left() + size * 0.90,
-                                            check_rect.top() + size * 0.24,
-                                        ),
+                                        Pos2::new(l + 1.0, t + 8.0),
+                                        Pos2::new(l + 5.5, t + 12.5),
+                                        Pos2::new(l + 13.0, t + 3.0),
                                     ],
-                                    Stroke::new(1.9, p.accent),
+                                    Stroke::new(2.0, p.blue),
                                 ));
-                                (row.left() + 33.0, p.ink)
+                                row.left() + 33.0
                             }
-                            ItemKind::Check(false) => (row.left() + 33.0, p.ink),
-                            _ => (row.left() + 12.0, p.ink),
+                            ItemKind::Check(false) => row.left() + 33.0,
+                            ItemKind::Action => row.left() + 12.0,
+                            ItemKind::Separator => row.left() + 12.0,
                         };
-
                         painter.text(
                             Pos2::new(text_left, row.center().y),
                             Align2::LEFT_CENTER,
                             item.label,
-                            font_body(),
-                            color,
+                            font(13.0),
+                            p.ink,
                         );
 
                         if response.clicked() {
@@ -1037,10 +1030,9 @@ pub fn popup_menu(
                         }
                     }
                 }
-
-                y += item_height;
+                y += height;
             }
         });
 
-    (clicked, rect)
+    clicked
 }

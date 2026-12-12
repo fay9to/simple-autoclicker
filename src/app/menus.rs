@@ -1,11 +1,10 @@
 //! Popup menus, their items and the actions behind them.
 
-use eframe::egui::{Context, Id, Rect};
+use eframe::egui::{pos2, Context, Id, Rect};
 
 use crate::dialogs::Dialog;
 use crate::i18n::{self, Key, Lang};
 use crate::settings::AppTheme;
-use crate::theme::ease_out;
 use crate::widgets::{self, MenuItem};
 
 use super::{App, Menu};
@@ -16,17 +15,9 @@ impl App {
             (&self.menu, &menu),
             (Some(Menu::Theme(_)), Menu::Theme(_))
                 | (Some(Menu::Language(_)), Menu::Language(_))
-                | (Some(Menu::Button(_)), Menu::Button(_))
-                | (Some(Menu::Type(_)), Menu::Type(_))
                 | (Some(Menu::More(_)), Menu::More(_))
         );
-
-        if same {
-            self.menu = None;
-        } else {
-            self.menu = Some(menu);
-            self.menu_since = std::time::Instant::now();
-        }
+        self.menu = if same { None } else { Some(menu) };
     }
 
     pub(super) fn draw_menu(&mut self, ctx: &Context) {
@@ -34,49 +25,29 @@ impl App {
             return;
         };
         let palette = self.palette;
-        let appear = ease_out(self.menu_since.elapsed().as_secs_f32() / 0.14);
 
-        let (anchor, items, width, id): (Rect, Vec<MenuItem>, f32, &str) = match menu {
-            Menu::Theme(rect) => (
-                rect,
+        let (anchor, items, width, id): (_, Vec<MenuItem>, _, &str) = match menu {
+            Menu::Theme(anchor) => (
+                anchor,
                 vec![
                     MenuItem::check(self.tr(Key::ThemeSystem), self.settings.theme == AppTheme::System),
                     MenuItem::check(self.tr(Key::ThemeLight), self.settings.theme == AppTheme::Light),
                     MenuItem::check(self.tr(Key::ThemeDark), self.settings.theme == AppTheme::Dark),
                 ],
-                178.0,
+                176.0,
                 "menu-theme",
             ),
-            Menu::Language(rect) => (
-                rect,
+            Menu::Language(anchor) => (
+                anchor,
                 Lang::ALL
                     .iter()
                     .map(|lang| MenuItem::check(lang.native(), self.lang == *lang))
                     .collect(),
-                186.0,
+                184.0,
                 "menu-language",
             ),
-            Menu::Button(rect) => (
-                rect,
-                vec![
-                    MenuItem::check(self.tr(Key::Left), self.button_idx == 0),
-                    MenuItem::check(self.tr(Key::Right), self.button_idx == 1),
-                    MenuItem::check(self.tr(Key::Middle), self.button_idx == 2),
-                ],
-                180.0,
-                "menu-button",
-            ),
-            Menu::Type(rect) => (
-                rect,
-                vec![
-                    MenuItem::check(self.tr(Key::Single), self.type_idx == 0),
-                    MenuItem::check(self.tr(Key::Double), self.type_idx == 1),
-                ],
-                180.0,
-                "menu-type",
-            ),
-            Menu::More(rect) => (
-                rect,
+            Menu::More(anchor) => (
+                anchor,
                 vec![
                     MenuItem::action(self.tr(Key::ClearRecording)),
                     MenuItem::separator(),
@@ -86,21 +57,27 @@ impl App {
                     MenuItem::action(self.tr(Key::HowToRecord)),
                     MenuItem::action(self.tr(Key::About)),
                 ],
-                250.0,
+                268.0,
                 "menu-more",
             ),
         };
 
-        let (clicked, popup_rect) =
-            widgets::popup_menu(ctx, Id::unique(id), anchor, width, &items, appear, &palette);
+        // The menu stays inside the side margins, but may use the full height.
+        let bounds = Rect::from_min_max(
+            pos2(super::MARGIN, 0.0),
+            pos2(super::WINDOW_WIDTH - super::MARGIN, super::WINDOW_HEIGHT),
+        );
+        let popup = widgets::menu_rect(anchor, &items, width, bounds);
+        let clicked = widgets::popup_menu(ctx, Id::unique(id), popup, &items, &palette);
 
-        if ctx.input(|i| i.pointer.any_pressed()) {
-            if let Some(position) = ctx.input(|i| i.pointer.interact_pos()) {
-                if !popup_rect.contains(position) && !anchor.contains(position) {
-                    self.menu = None;
-                    return;
-                }
-            }
+        // A press anywhere else closes the menu; the press that opened it
+        // ended before this frame.
+        let outside = ctx.input(|i| {
+            i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !popup.contains(at) && !anchor.contains(at))
+        });
+        if outside || ctx.input(|i| i.key_pressed(eframe::egui::Key::Escape)) {
+            self.menu = None;
+            return;
         }
 
         let Some(index) = clicked else {
@@ -120,12 +97,6 @@ impl App {
                 if let Some(lang) = Lang::ALL.get(index) {
                     self.set_language(*lang);
                 }
-            }
-            Menu::Button(_) => {
-                self.button_idx = index.min(2);
-            }
-            Menu::Type(_) => {
-                self.type_idx = index.min(1);
             }
             Menu::More(_) => match index {
                 0 => {

@@ -1,19 +1,17 @@
-//! Themed modal dialogs drawn inside the main viewport (no extra windows):
-//! messages, hotkey capture, view settings and the pick-location countdown.
+//! Modal dialogs drawn inside the window: messages, hotkey capture, the
+//! record screen's settings and the pick-location countdown.
 
 use std::time::Instant;
 
 use eframe::egui::{
     Align2, Area, Color32, Context, CornerRadius, Event, Id, Key, LayerId, Order, Pos2, Rect,
-    Stroke, StrokeKind, Ui, Vec2,
+    Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 
 use crate::i18n::{self, Key as Text, Lang};
 use crate::keys::{key_name, key_to_vk};
 use crate::native;
-use crate::theme::{
-    fade, font_body, font_caption, font_semibold, glow, soft_shadow, Palette, RADIUS_CARD,
-};
+use crate::theme::{fade, font, font_semibold, soft_shadow, Palette, RADIUS_SHELL};
 use crate::widgets::{self, BtnStyle};
 
 pub enum Dialog {
@@ -45,68 +43,51 @@ pub enum DialogEvent {
     Cancel,
 }
 
-fn panel(painter: &eframe::egui::Painter, rect: Rect, p: &Palette, accent: Color32) {
-    soft_shadow(painter, rect, RADIUS_CARD, p.shadow, 22.0, 8.0);
-    glow(painter, rect, RADIUS_CARD, accent, 0.12);
-    painter.rect_filled(rect, CornerRadius::same(RADIUS_CARD), p.popup);
+const WIDTH: f32 = 400.0;
+
+fn panel(painter: &eframe::egui::Painter, rect: Rect, p: &Palette) {
+    soft_shadow(painter, rect, RADIUS_SHELL, p.shadow);
+    painter.rect_filled(rect, CornerRadius::same(RADIUS_SHELL), p.plate);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(RADIUS_CARD),
-        Stroke::new(1.0, p.card_border),
+        CornerRadius::same(RADIUS_SHELL),
+        Stroke::new(1.0, p.line),
         StrokeKind::Inside,
     );
-
-    // Thin accent line under the top edge, kept clear of the rounded corners.
-    let strip = Rect::from_min_max(
-        Pos2::new(rect.left() + 24.0, rect.top() + 0.5),
-        Pos2::new(rect.right() - 24.0, rect.top() + 3.5),
-    );
-    painter.rect_filled(strip, CornerRadius::same(2), fade(accent, 0.9));
 }
 
 fn title(painter: &eframe::egui::Painter, pos: Pos2, text: &str, p: &Palette) {
     painter.text(pos, Align2::LEFT_TOP, text, font_semibold(15.0), p.ink);
 }
 
-fn label(painter: &eframe::egui::Painter, pos: Pos2, text: &str, p: &Palette) {
-    painter.text(pos, Align2::LEFT_TOP, text, font_caption(), p.muted);
+fn note(painter: &eframe::egui::Painter, pos: Pos2, text: &str, p: &Palette) {
+    painter.text(pos, Align2::LEFT_TOP, text, font(12.5), p.ink_soft);
 }
 
+fn centered(screen: Rect, size: Vec2) -> Rect {
+    Rect::from_center_size(screen.center(), size)
+}
+
+/// OK, then Cancel to its right: the order Windows dialogs use.
 fn buttons(ui: &mut Ui, rect: Rect, p: &Palette, lang: Lang, with_cancel: bool) -> Option<DialogEvent> {
     let mut event = None;
-    let top = rect.bottom() - 72.0;
-    let ok_rect = Rect::from_min_size(Pos2::new(rect.left() + 28.0, top), Vec2::new(160.0, 44.0));
-    if widgets::button(
-        ui,
-        ok_rect,
-        "dlg-ok",
-        i18n::t(lang, Text::Ok),
-        BtnStyle::Primary,
-        None,
-        0.0,
-        None,
-        true,
-        p,
-    )
-    .clicked()
+    let top = rect.bottom() - 68.0;
+    let ok = Rect::from_min_size(Pos2::new(rect.left() + 28.0, top), Vec2::new(160.0, 44.0));
+    if widgets::button(ui, ok, "dlg-ok", None, i18n::t(lang, Text::Ok), BtnStyle::Primary, true, p)
+        .clicked()
     {
         event = Some(DialogEvent::Ok);
     }
 
     if with_cancel {
-        let cancel_rect = Rect::from_min_size(
-            Pos2::new(rect.left() + 212.0, top),
-            Vec2::new(160.0, 44.0),
-        );
+        let cancel = Rect::from_min_size(Pos2::new(ok.right() + 16.0, top), Vec2::new(160.0, 44.0));
         if widgets::button(
             ui,
-            cancel_rect,
+            cancel,
             "dlg-cancel",
+            None,
             i18n::t(lang, Text::Cancel),
-            BtnStyle::Secondary,
-            None,
-            0.0,
-            None,
+            BtnStyle::Quiet,
             true,
             p,
         )
@@ -121,27 +102,20 @@ fn buttons(ui: &mut Ui, rect: Rect, p: &Palette, lang: Lang, with_cancel: bool) 
 
 impl Dialog {
     /// Draws the dimmed backdrop and the dialog itself. Returns the user's
-    /// decision for this frame, if any. `appear` fades and lifts it in (0..1).
-    pub fn show(
-        &mut self,
-        ctx: &Context,
-        p: &Palette,
-        lang: Lang,
-        appear: f32,
-    ) -> Option<DialogEvent> {
+    /// decision for this frame, if any.
+    pub fn show(&mut self, ctx: &Context, p: &Palette, lang: Lang) -> Option<DialogEvent> {
         let screen = ctx.viewport_rect();
         let dim = ctx.layer_painter(LayerId::new(Order::Middle, Id::unique("dialog-dim")));
-        dim.rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha((110.0 * appear) as u8));
+        dim.rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(64));
 
         match self {
             Dialog::Info { text, warning } => {
                 let text = text.clone();
-                let warning = *warning;
-                let width = 400.0;
-                let galley = ctx.fonts_mut(|f| f.layout(text, font_body(), p.ink, width - 56.0));
+                let width = WIDTH;
+                let galley = ctx.fonts_mut(|f| f.layout(text.clone(), font(13.5), p.ink, width - 56.0));
                 let text_height = galley.size().y.max(20.0);
                 let height = 28.0 + text_height + 26.0 + 44.0 + 26.0;
-                let rect = centered(screen, Vec2::new(width, height), appear);
+                let rect = centered(screen, Vec2::new(width, height));
 
                 let mut event = None;
                 if ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter)) {
@@ -152,40 +126,22 @@ impl Dialog {
                     .order(Order::Foreground)
                     .fixed_pos(rect.min)
                     .show(ctx, |ui| {
-                        ui.set_opacity(appear);
+                        // Nothing is allocated inside the area, so it is given its rect by hand.
+                        ui.expand_to_include_rect(rect);
                         let painter = ui.painter().clone();
-                        panel(
-                            &painter,
-                            rect,
-                            p,
-                            if warning { p.danger } else { p.accent },
-                        );
-                        painter.galley(
-                            Pos2::new(rect.left() + 28.0, rect.top() + 28.0),
-                            galley.clone(),
-                            p.ink,
-                        );
+                        panel(&painter, rect, p);
 
-                        let ok_rect = Rect::from_min_size(
-                            Pos2::new(
-                                rect.right() - 28.0 - 140.0,
-                                rect.bottom() - 72.0,
-                            ),
+                        // A warning is set in red ink, the same ink that marks recording.
+                        let color = if *warning { p.red } else { p.ink };
+                        let galley = ctx.fonts_mut(|f| f.layout(text, font(13.5), color, width - 56.0));
+                        painter.galley(Pos2::new(rect.left() + 28.0, rect.top() + 24.0), galley, color);
+
+                        let ok = Rect::from_min_size(
+                            Pos2::new(rect.right() - 28.0 - 140.0, rect.bottom() - 70.0),
                             Vec2::new(140.0, 44.0),
                         );
-                        if widgets::button(
-                            ui,
-                            ok_rect,
-                            "dlg-ok",
-                            i18n::t(lang, Text::Ok),
-                            BtnStyle::Primary,
-                            None,
-                            0.0,
-                            None,
-                            true,
-                            p,
-                        )
-                        .clicked()
+                        if widgets::button(ui, ok, "dlg-ok", None, i18n::t(lang, Text::Ok), BtnStyle::Primary, true, p)
+                            .clicked()
                         {
                             event = Some(DialogEvent::Ok);
                         }
@@ -199,33 +155,41 @@ impl Dialog {
                     return Some(event);
                 }
 
-                let rect = centered(screen, Vec2::new(400.0, 232.0), appear);
+                let rect = centered(screen, Vec2::new(WIDTH, 232.0));
                 let mut event = None;
                 Area::new(Id::unique("dialog"))
                     .order(Order::Foreground)
                     .fixed_pos(rect.min)
                     .show(ctx, |ui| {
-                        ui.set_opacity(appear);
+                        // Nothing is allocated inside the area, so it is given its rect by hand.
+                        ui.expand_to_include_rect(rect);
                         let painter = ui.painter().clone();
-                        panel(&painter, rect, p, p.accent);
+                        panel(&painter, rect, p);
                         title(
                             &painter,
-                            Pos2::new(rect.left() + 28.0, rect.top() + 20.0),
+                            Pos2::new(rect.left() + 28.0, rect.top() + 22.0),
                             i18n::t(lang, Text::DialogHotkey),
                             p,
                         );
-                        label(
+                        note(
                             &painter,
-                            Pos2::new(rect.left() + 28.0, rect.top() + 52.0),
+                            Pos2::new(rect.left() + 28.0, rect.top() + 54.0),
                             i18n::t(lang, Text::StartStop),
                             p,
                         );
 
                         let field = Rect::from_min_size(
-                            Pos2::new(rect.left() + 28.0, rect.top() + 68.0),
-                            Vec2::new(344.0, 40.0),
+                            Pos2::new(rect.left() + 28.0, rect.top() + 74.0),
+                            Vec2::new(WIDTH - 56.0, 40.0),
                         );
                         widgets::key_field(ui, field, "start-stop-key", &key_name(*value), true, p);
+
+                        note(
+                            &painter,
+                            Pos2::new(rect.left() + 28.0, rect.top() + 124.0),
+                            i18n::t(lang, Text::PressToAssign),
+                            p,
+                        );
 
                         if let Some(result) = buttons(ui, rect, p, lang, true) {
                             event = Some(result);
@@ -238,25 +202,26 @@ impl Dialog {
                 minimize_play,
                 minimize_record,
             } => {
-                let rect = centered(screen, Vec2::new(400.0, 240.0), appear);
+                let rect = centered(screen, Vec2::new(WIDTH, 236.0));
                 let mut event = None;
                 Area::new(Id::unique("dialog"))
                     .order(Order::Foreground)
                     .fixed_pos(rect.min)
                     .show(ctx, |ui| {
-                        ui.set_opacity(appear);
+                        // Nothing is allocated inside the area, so it is given its rect by hand.
+                        ui.expand_to_include_rect(rect);
                         let painter = ui.painter().clone();
-                        panel(&painter, rect, p, p.accent);
+                        panel(&painter, rect, p);
                         title(
                             &painter,
-                            Pos2::new(rect.left() + 28.0, rect.top() + 20.0),
+                            Pos2::new(rect.left() + 28.0, rect.top() + 22.0),
                             i18n::t(lang, Text::DialogSettings),
                             p,
                         );
 
                         let play_rect = Rect::from_min_size(
-                            Pos2::new(rect.left() + 28.0, rect.top() + 60.0),
-                            Vec2::new(344.0, 24.0),
+                            Pos2::new(rect.left() + 28.0, rect.top() + 64.0),
+                            Vec2::new(WIDTH - 56.0, 26.0),
                         );
                         if widgets::checkbox(
                             ui,
@@ -273,8 +238,8 @@ impl Dialog {
                         }
 
                         let record_rect = Rect::from_min_size(
-                            Pos2::new(rect.left() + 28.0, rect.top() + 96.0),
-                            Vec2::new(344.0, 24.0),
+                            Pos2::new(rect.left() + 28.0, rect.top() + 100.0),
+                            Vec2::new(WIDTH - 56.0, 26.0),
                         );
                         if widgets::checkbox(
                             ui,
@@ -302,67 +267,74 @@ impl Dialog {
                     return Some(event);
                 }
 
-                let rect = centered(screen, Vec2::new(400.0, 284.0), appear);
+                let rect = centered(screen, Vec2::new(WIDTH, 300.0));
                 let mut event = None;
                 Area::new(Id::unique("dialog"))
                     .order(Order::Foreground)
                     .fixed_pos(rect.min)
                     .show(ctx, |ui| {
-                        ui.set_opacity(appear);
+                        // Nothing is allocated inside the area, so it is given its rect by hand.
+                        ui.expand_to_include_rect(rect);
                         let painter = ui.painter().clone();
-                        panel(&painter, rect, p, p.accent);
+                        panel(&painter, rect, p);
                         title(
                             &painter,
-                            Pos2::new(rect.left() + 28.0, rect.top() + 20.0),
+                            Pos2::new(rect.left() + 28.0, rect.top() + 22.0),
                             i18n::t(lang, Text::DialogHotkeys),
                             p,
                         );
 
-                        label(
+                        note(
                             &painter,
-                            Pos2::new(rect.left() + 28.0, rect.top() + 50.0),
+                            Pos2::new(rect.left() + 28.0, rect.top() + 56.0),
                             i18n::t(lang, Text::PlaybackStop),
                             p,
                         );
                         let play_rect = Rect::from_min_size(
-                            Pos2::new(rect.left() + 28.0, rect.top() + 66.0),
-                            Vec2::new(344.0, 40.0),
+                            Pos2::new(rect.left() + 28.0, rect.top() + 74.0),
+                            Vec2::new(WIDTH - 56.0, 40.0),
                         );
-                        if widgets::key_field(
+                        let play_field = widgets::key_field(
                             ui,
                             play_rect,
                             "play-key",
-                            &key_name(*play),
+                            &key_display(*play),
                             *active == 0,
                             p,
-                        )
-                        .clicked()
-                        {
-                            *active = 0;
-                        }
+                        );
 
-                        label(
+                        note(
                             &painter,
-                            Pos2::new(rect.left() + 28.0, rect.top() + 122.0),
+                            Pos2::new(rect.left() + 28.0, rect.top() + 130.0),
                             i18n::t(lang, Text::RecordStop),
                             p,
                         );
                         let record_rect = Rect::from_min_size(
-                            Pos2::new(rect.left() + 28.0, rect.top() + 138.0),
-                            Vec2::new(344.0, 40.0),
+                            Pos2::new(rect.left() + 28.0, rect.top() + 148.0),
+                            Vec2::new(WIDTH - 56.0, 40.0),
                         );
-                        if widgets::key_field(
+                        let record_field = widgets::key_field(
                             ui,
                             record_rect,
                             "record-key",
-                            &key_name(*record),
+                            &key_display(*record),
                             *active == 1,
                             p,
-                        )
-                        .clicked()
-                        {
+                        );
+
+                        if play_field.clicked() {
+                            *active = 0;
+                        }
+                        if record_field.clicked() {
                             *active = 1;
                         }
+
+                        note(
+                            &painter,
+                            Pos2::new(rect.left() + 28.0, rect.top() + 198.0),
+                            i18n::t(lang, Text::PressToAssign),
+                            p,
+                        );
 
                         if let Some(result) = buttons(ui, rect, p, lang, true) {
                             event = Some(result);
@@ -378,10 +350,10 @@ impl Dialog {
                     return Some(DialogEvent::Ok);
                 }
 
-                let rect = centered(screen, Vec2::new(380.0, 168.0), appear);
-                let remaining = deadline
-                    .saturating_duration_since(Instant::now())
-                    .as_secs_f32();
+                let rect = centered(screen, Vec2::new(380.0, 196.0));
+                // Three seconds of countdown; a scene may hand in a longer
+                // deadline to hold the dialog open.
+                let remaining = deadline.saturating_duration_since(Instant::now()).as_secs_f32().min(3.0);
                 let fraction = (remaining / 3.0).clamp(0.0, 1.0);
                 let seconds = remaining.ceil().max(1.0) as i32;
 
@@ -389,53 +361,44 @@ impl Dialog {
                     .order(Order::Foreground)
                     .fixed_pos(rect.min)
                     .show(ctx, |ui| {
-                        ui.set_opacity(appear);
+                        // Nothing is allocated inside the area, so it is given its rect by hand.
+                        ui.expand_to_include_rect(rect);
+                        ui.expand_to_include_rect(rect);
                         let painter = ui.painter().clone();
-                        panel(&painter, rect, p, p.accent);
+                        panel(&painter, rect, p);
                         title(
                             &painter,
-                            Pos2::new(rect.left() + 28.0, rect.top() + 18.0),
+                            Pos2::new(rect.left() + 28.0, rect.top() + 20.0),
                             i18n::t(lang, Text::DialogPick),
                             p,
                         );
 
-                        let hint = i18n::t(lang, Text::PickHint);
-                        let galley =
-                            painter.layout(hint.to_owned(), font_body(), p.muted, 324.0);
+                        let galley = painter.layout(
+                            i18n::t(lang, Text::PickHint).to_owned(),
+                            font(13.0),
+                            p.ink_soft,
+                            WIDTH - 72.0,
+                        );
                         painter.galley(
-                            Pos2::new(rect.center().x - galley.size().x * 0.5, rect.top() + 44.0),
+                            Pos2::new(rect.left() + 28.0, rect.top() + 50.0),
                             galley,
-                            p.muted,
+                            p.ink_soft,
                         );
 
-                        let center = Pos2::new(rect.center().x, rect.top() + 116.0);
-                        let radius = 22.0;
-                        for i in 0..=44 {
-                            let angle = -std::f32::consts::FRAC_PI_2
-                                + i as f32 * std::f32::consts::TAU / 44.0;
-                            painter.circle_filled(
-                                center + Vec2::new(angle.cos(), angle.sin()) * radius,
-                                2.0,
-                                fade(p.accent, 0.15),
-                            );
+                        // The ring empties like a refill: blue ink left, then none.
+                        let center = Pos2::new(rect.center().x, rect.top() + 128.0);
+                        painter.circle_stroke(center, 22.0, Stroke::new(3.0, fade(p.ink, 0.12)));
+                        if fraction > 0.0 {
+                            let points = (0..=48)
+                                .map(|step| {
+                                    let angle = -std::f32::consts::FRAC_PI_2
+                                        + step as f32 * std::f32::consts::TAU * fraction / 48.0;
+                                    center + Vec2::new(angle.cos(), angle.sin()) * 22.0
+                                })
+                                .collect();
+                            painter.add(Shape::line(points, Stroke::new(3.0, p.blue)));
                         }
-                        let steps = (fraction * 44.0).round() as i32;
-                        for i in 0..=steps {
-                            let angle = -std::f32::consts::FRAC_PI_2
-                                + i as f32 * std::f32::consts::TAU / 44.0;
-                            painter.circle_filled(
-                                center + Vec2::new(angle.cos(), angle.sin()) * radius,
-                                2.4,
-                                p.accent,
-                            );
-                        }
-                        painter.text(
-                            center,
-                            Align2::CENTER_CENTER,
-                            seconds.to_string(),
-                            font_semibold(22.0),
-                            p.ink,
-                        );
+                        painter.text(center, Align2::CENTER_CENTER, seconds.to_string(), font_semibold(20.0), p.ink);
                     });
 
                 None
@@ -444,9 +407,13 @@ impl Dialog {
     }
 }
 
-fn centered(screen: Rect, size: Vec2, appear: f32) -> Rect {
-    let slide = (1.0 - appear) * 12.0;
-    Rect::from_center_size(screen.center() + Vec2::new(0.0, slide), size)
+/// An unassigned hotkey is shown as a dash, not as a key that does nothing.
+fn key_display(vk: u32) -> String {
+    if vk == 0 {
+        "—".to_owned()
+    } else {
+        key_name(vk)
+    }
 }
 
 fn pressed_key(ctx: &Context) -> Option<Key> {
@@ -481,7 +448,7 @@ fn capture_double_key(
     ctx: &Context,
     play: &mut u32,
     record: &mut u32,
-    active: &usize,
+    active: &mut usize,
 ) -> Option<DialogEvent> {
     let key = pressed_key(ctx)?;
     match key {

@@ -1,167 +1,183 @@
-//! Main screen: click interval, click options, repeat, cursor position and the
-//! bottom action row.
+//! Main screen: the click interval, the two selectors, the repeat row with its
+//! ink tube, the cursor position and the Start/Stop pair.
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Context, Pos2, Rect, Ui, Vec2};
+use eframe::egui::{Align2, Context, Id, Key as UiKey, Ui};
 
 use crate::dialogs::Dialog;
 use crate::i18n::{self, Key};
-use crate::keys::key_name;
-use crate::theme::IconKind;
-use crate::widgets::{self, BtnStyle};
+use crate::theme::{font, IconKind};
+use crate::widgets::{self, BtnStyle, KeyState};
 
-use super::{App, Menu, Screen};
+use super::{format_span, pos2, read_number, rect, App, CONTENT, MARGIN, WINDOW_WIDTH};
 
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h))
-}
+/// Height of the input rows.
+const ROW: f32 = 34.0;
 
 impl App {
     pub(super) fn draw_main(&mut self, ctx: &Context, ui: &mut Ui, enabled: bool) {
         let p = self.palette;
+        let painter = ui.painter().clone();
 
-        widgets::card(
-            ui.painter(),
-            rect(20.0, 78.0, 440.0, 112.0),
-            self.tr(Key::ClickInterval),
-            &p,
-        );
-        widgets::card(
-            ui.painter(),
-            rect(20.0, 202.0, 212.0, 172.0),
-            self.tr(Key::ClickOptions),
-            &p,
-        );
-        widgets::card(
-            ui.painter(),
-            rect(236.0, 202.0, 224.0, 172.0),
-            self.tr(Key::ClickRepeat),
-            &p,
-        );
-        widgets::card(
-            ui.painter(),
-            rect(20.0, 386.0, 440.0, 104.0),
-            self.tr(Key::CursorPosition),
-            &p,
-        );
-
-        // ---- click interval fields ----
-        for (key, center) in [
-            (Key::Hours, 82.5),
-            (Key::Mins, 187.5),
-            (Key::Secs, 292.5),
-            (Key::Millis, 397.5),
-        ] {
-            widgets::caption(ui.painter(), Pos2::new(center, 124.0), self.tr(key), &p);
+        // ---- click interval ----
+        widgets::label(&painter, pos2(MARGIN, 96.0), self.tr(Key::ClickInterval), &p);
+        let units = [
+            self.tr(Key::UnitHours),
+            self.tr(Key::UnitMins),
+            self.tr(Key::UnitSecs),
+            self.tr(Key::UnitMillis),
+        ];
+        const NAMES: [&str; 4] = ["hours", "mins", "secs", "millis"];
+        let insert = (CONTENT - 3.0 * 8.0) / 4.0;
+        for (index, text) in [
+            &mut self.hours,
+            &mut self.mins,
+            &mut self.secs,
+            &mut self.millis,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            step_field(ctx, NAMES[index], text, 0, 999_999_999);
+            widgets::number_field(
+                ui,
+                rect(MARGIN + index as f32 * (insert + 8.0), 111.0, insert, 44.0),
+                NAMES[index],
+                text,
+                enabled,
+                &p,
+                19.0,
+                Some(units[index]),
+            );
         }
-        widgets::number_field(ui, rect(36.0, 136.0, 93.0, 36.0), "hours", &mut self.hours, enabled, &p);
-        widgets::number_field(ui, rect(141.0, 136.0, 93.0, 36.0), "mins", &mut self.mins, enabled, &p);
-        widgets::number_field(ui, rect(246.0, 136.0, 93.0, 36.0), "secs", &mut self.secs, enabled, &p);
-        widgets::number_field(ui, rect(351.0, 136.0, 93.0, 36.0), "millis", &mut self.millis, enabled, &p);
 
-        // ---- click options ----
-        widgets::caption_left(
-            ui.painter(),
-            Pos2::new(36.0, 252.0),
-            self.tr(Key::MouseButton),
-            &p,
-        );
-        let button_text = [
+        // ---- selectors ----
+        let column_gap = 14.0;
+        let button_w = ((CONTENT - column_gap) * (1.12 / 2.12)).round();
+        let type_x = MARGIN + button_w + column_gap;
+        widgets::label(&painter, pos2(MARGIN, 181.0), self.tr(Key::MouseButton), &p);
+        widgets::label(&painter, pos2(type_x, 181.0), self.tr(Key::ClickType), &p);
+        let seg_y = 196.0;
+        let mouse_buttons = [
             self.tr(Key::Left),
             self.tr(Key::Right),
             self.tr(Key::Middle),
-        ][self.button_idx.min(2)];
-        if widgets::select_field(
+        ];
+        let click_types = [self.tr(Key::Single), self.tr(Key::Double)];
+        if let Some(index) = widgets::segmented(
             ui,
-            rect(36.0, 262.0, 180.0, 34.0),
-            "button",
-            button_text,
-            matches!(self.menu, Some(Menu::Button(_))),
+            rect(MARGIN, seg_y, button_w, ROW),
+            "mouse-button",
+            &mouse_buttons,
+            self.button_idx,
             enabled,
             &p,
-        )
-        .clicked()
-        {
-            self.toggle_menu(Menu::Button(rect(36.0, 262.0, 180.0, 34.0)));
+        ) {
+            self.button_idx = index;
         }
-
-        widgets::caption_left(
-            ui.painter(),
-            Pos2::new(36.0, 320.0),
-            self.tr(Key::ClickType),
-            &p,
-        );
-        let type_text = if self.type_idx == 1 {
-            self.tr(Key::Double)
-        } else {
-            self.tr(Key::Single)
-        };
-        if widgets::select_field(
+        if let Some(index) = widgets::segmented(
             ui,
-            rect(36.0, 330.0, 180.0, 34.0),
-            "type",
-            type_text,
-            matches!(self.menu, Some(Menu::Type(_))),
+            rect(type_x, seg_y, CONTENT - button_w - column_gap, ROW),
+            "click-type",
+            &click_types,
+            self.type_idx,
             enabled,
             &p,
-        )
-        .clicked()
-        {
-            self.toggle_menu(Menu::Type(rect(36.0, 330.0, 180.0, 34.0)));
+        ) {
+            self.type_idx = index;
         }
 
-        // ---- click repeat ----
+        // ---- repeat ----
+        widgets::label(&painter, pos2(MARGIN, 256.0), self.tr(Key::ClickRepeat), &p);
+        let row_y = 271.0;
+        let fixed = !self.repeat_until_stopped;
+        let until = self.tr(Key::UntilStoppedShort);
+        let times = self.tr(Key::TimesShort);
+        // A radio is as wide as its ring and its label.
+        let radio_w = |text: &str| 25.0 + widgets::text_width(&painter, text, font(13.5));
+
+        let until_w = radio_w(until);
         if widgets::radio(
             ui,
-            rect(252.0, 248.0, 170.0, 22.0),
-            "repeat",
-            self.tr(Key::Repeat),
-            !self.repeat_until_stopped,
-            enabled,
-            &p,
-        )
-        .clicked()
-        {
-            self.repeat_until_stopped = false;
-        }
-
-        let spin_enabled = enabled && !self.repeat_until_stopped;
-        let (_, delta) = widgets::spin_field(
-            ui,
-            rect(252.0, 280.0, 104.0, 36.0),
-            "repeat-count",
-            &mut self.repeat_text,
-            spin_enabled,
-            &p,
-        );
-        if delta != 0 {
-            let current = super::read_number(&self.repeat_text).max(1) as i64;
-            let next = (current + delta as i64).clamp(1, 1_000_000);
-            self.repeat_text = next.to_string();
-        }
-        widgets::caption_left(ui.painter(), Pos2::new(366.0, 298.0), self.tr(Key::Times), &p);
-
-        if widgets::radio(
-            ui,
-            rect(252.0, 330.0, 196.0, 22.0),
-            "until-stopped",
-            self.tr(Key::UntilStopped),
-            self.repeat_until_stopped,
+            rect(MARGIN, row_y, until_w, ROW),
+            "repeat-until-stopped",
+            until,
+            !fixed,
             enabled,
             &p,
         )
         .clicked()
         {
             self.repeat_until_stopped = true;
+            self.tube_left = 1.0;
         }
-
-        // ---- cursor position ----
+        let times_x = MARGIN + until_w + 18.0;
+        let times_w = radio_w(times);
         if widgets::radio(
             ui,
-            rect(36.0, 430.0, 190.0, 22.0),
-            "current",
-            self.tr(Key::CurrentLocation),
+            rect(times_x, row_y, times_w, ROW),
+            "repeat-times",
+            times,
+            fixed,
+            enabled,
+            &p,
+        )
+        .clicked()
+        {
+            self.repeat_until_stopped = false;
+            self.tube_left = 1.0;
+        }
+
+        let count_rect = rect(times_x + times_w + 10.0, row_y, 68.0, ROW);
+        if enabled && fixed && step_field(ctx, "repeat-count", &mut self.repeat_text, 1, 1_000_000)
+        {
+            self.tube_left = 1.0;
+        }
+        widgets::number_field(
+            ui,
+            count_rect,
+            "repeat-count",
+            &mut self.repeat_text,
+            enabled && fixed,
+            &p,
+            17.0,
+            None,
+        );
+
+        // The tube shows how much of a fixed run is still ahead. Without a
+        // click count it keeps its place, empty and dimmed.
+        let tube_x = count_rect.right() + 14.0;
+        let tube_rect = rect(tube_x, row_y + (ROW - 8.0) * 0.5, WINDOW_WIDTH - MARGIN - tube_x, 8.0);
+        let total = read_number(&self.repeat_text).max(1);
+        let (left, tip) = if fixed {
+            let left = self.tube_left();
+            let remaining = (left * total as f32).round().max(0.0) as u32;
+            let counted = if self.running() { remaining } else { total };
+            let label = if self.running() {
+                i18n::tube_left(self.lang, remaining)
+            } else {
+                i18n::tube_total(self.lang, total)
+            };
+            let span = format_span(self.lang, counted as u64 * self.interval_ms());
+            (left, format!("{label} · {span}"))
+        } else {
+            (0.0, self.tr(Key::TubeOff).to_owned())
+        };
+        let shown = 0.6 + 0.4 * widgets::anim(ctx, Id::unique("tube-visible"), fixed, 0.16);
+        widgets::ink_tube(ui, tube_rect, "repeat", left, tip, shown, &p);
+
+        // ---- cursor position ----
+        widgets::label(&painter, pos2(MARGIN, 331.0), self.tr(Key::CursorPosition), &p);
+        let row_y = 346.0;
+        let current = self.tr(Key::CurrentShort);
+        let point = self.tr(Key::PointShort);
+        let current_w = radio_w(current);
+        if widgets::radio(
+            ui,
+            rect(MARGIN, row_y, current_w, ROW),
+            "cursor-current",
+            current,
             !self.cursor_picked,
             enabled,
             &p,
@@ -170,12 +186,13 @@ impl App {
         {
             self.cursor_picked = false;
         }
-
+        let point_x = MARGIN + current_w + 18.0;
+        let point_w = radio_w(point);
         if widgets::radio(
             ui,
-            rect(36.0, 460.0, 20.0, 22.0),
-            "picked",
-            "",
+            rect(point_x, row_y, point_w, ROW),
+            "cursor-point",
+            point,
             self.cursor_picked,
             enabled,
             &p,
@@ -185,22 +202,28 @@ impl App {
             self.cursor_picked = true;
         }
 
-        let pick_rect = rect(64.0, 450.0, 142.0, 40.0);
-        let pick_response = widgets::button(
-            ui,
-            pick_rect,
-            "pick",
-            self.tr(Key::PickLocation),
-            BtnStyle::Ghost,
-            Some(IconKind::Pick),
-            16.0,
-            None,
-            enabled,
-            &p,
-        );
-        let pick_clicked = pick_response.clicked();
-        let _ = pick_response.on_hover_text(self.tr(Key::TipPick));
-        if pick_clicked {
+        // The two coordinates and the pick button are laid out from the right.
+        let pick_rect = rect(WINDOW_WIDTH - MARGIN - ROW, row_y, ROW, ROW);
+        let field_w = 76.0;
+        let y_rect = rect(pick_rect.left() - 12.0 - field_w, row_y, field_w, ROW);
+        let x_rect = rect(y_rect.left() - 32.0 - field_w, row_y, field_w, ROW);
+        let coordinates_enabled = enabled && self.cursor_picked;
+        let axis_color = if coordinates_enabled { p.ink_soft } else { p.ink_faint };
+        for (field, axis) in [(x_rect, "X"), (y_rect, "Y")] {
+            painter.text(
+                pos2(field.left() - 8.0, row_y + ROW * 0.5),
+                Align2::RIGHT_CENTER,
+                axis,
+                font(12.5),
+                axis_color,
+            );
+        }
+        widgets::coord_field(ui, x_rect, "x", &mut self.x, coordinates_enabled, &p);
+        widgets::coord_field(ui, y_rect, "y", &mut self.y, coordinates_enabled, &p);
+        if widgets::button(ui, pick_rect, "pick", Some(IconKind::Pick), "", BtnStyle::Quiet, enabled, &p)
+            .on_hover_text(self.tr(Key::TipPick))
+            .clicked()
+        {
             self.open_dialog(
                 ctx,
                 Dialog::Pick {
@@ -210,40 +233,21 @@ impl App {
             );
         }
 
-        widgets::caption_left(ui.painter(), Pos2::new(222.0, 470.0), "X", &p);
-        widgets::number_field(
+        // ---- start and stop ----
+        let running = self.running();
+        let (hotkey, key_state) = self.hotkey_display(self.settings.hotkey);
+        let action_y = 406.0;
+        let action_w = (CONTENT - 12.0) * 0.5;
+        let stop_style = if running { BtnStyle::Live } else { BtnStyle::Quiet };
+        if widgets::button_with_key(
             ui,
-            rect(236.0, 452.0, 58.0, 36.0),
-            "x",
-            &mut self.x,
-            enabled && self.cursor_picked,
-            &p,
-        );
-        widgets::caption_left(ui.painter(), Pos2::new(306.0, 470.0), "Y", &p);
-        widgets::number_field(
-            ui,
-            rect(320.0, 452.0, 58.0, 36.0),
-            "y",
-            &mut self.y,
-            enabled && self.cursor_picked,
-            &p,
-        );
-
-        // ---- bottom buttons ----
-        let running = self.engine.is_running();
-        let name = key_name(self.settings.hotkey);
-        let start_label = i18n::start_button(self.lang, &name);
-        let stop_label = i18n::stop_button(self.lang, &name);
-
-        if widgets::button(
-            ui,
-            rect(20.0, 512.0, 214.0, 54.0),
+            rect(MARGIN, action_y, action_w, 52.0),
             "start",
-            &start_label,
-            BtnStyle::Hero,
             Some(IconKind::Play),
-            14.0,
-            Some(p.on_accent),
+            self.tr(Key::Start),
+            &hotkey,
+            key_state,
+            BtnStyle::Primary,
             enabled && !running,
             &p,
         )
@@ -251,16 +255,15 @@ impl App {
         {
             self.start_clicking();
         }
-
-        if widgets::button(
+        if widgets::button_with_key(
             ui,
-            rect(246.0, 512.0, 214.0, 54.0),
+            rect(MARGIN + action_w + 12.0, action_y, action_w, 52.0),
             "stop",
-            &stop_label,
-            BtnStyle::Danger,
             Some(IconKind::Stop),
-            13.0,
-            None,
+            self.tr(Key::Stop),
+            &hotkey,
+            key_state,
+            stop_style,
             enabled && running,
             &p,
         )
@@ -269,39 +272,81 @@ impl App {
             self.stop_clicking();
         }
 
-        if widgets::button(
+        // ---- links ----
+        let link_y = 470.0;
+        if widgets::link_button(
             ui,
-            rect(20.0, 580.0, 214.0, 40.0),
-            "hotkey",
-            self.tr(Key::HotkeySetting),
-            BtnStyle::Ghost,
-            None,
-            0.0,
-            None,
+            rect(MARGIN, link_y, action_w, 36.0),
+            "open-record",
+            self.tr(Key::RecordPlayback),
+            true,
             enabled,
             &p,
         )
         .clicked()
         {
-            let value = self.settings.hotkey;
-            self.open_dialog(ctx, Dialog::Hotkey { value });
+            self.set_screen(ctx, super::Screen::Advanced);
+        }
+        if widgets::link_button(
+            ui,
+            rect(MARGIN + action_w + 12.0, link_y, action_w, 36.0),
+            "open-hotkey",
+            self.tr(Key::HotkeySetting),
+            false,
+            enabled,
+            &p,
+        )
+        .clicked()
+        {
+            self.open_dialog(ctx, Dialog::Hotkey { value: self.settings.hotkey });
         }
 
-        if widgets::button(
-            ui,
-            rect(246.0, 580.0, 214.0, 40.0),
-            "record",
-            self.tr(Key::RecordPlayback),
-            BtnStyle::Ghost,
-            None,
-            0.0,
-            None,
-            enabled,
-            &p,
-        )
-        .clicked()
-        {
-            self.set_screen(ctx, Screen::Advanced);
-        }
+        // ---- hint ----
+        // The key cap says whether the hotkey works; the line under it says why.
+        let line = if self.settings.hotkey == 0 {
+            self.tr(Key::NoHotkey).to_owned()
+        } else if key_state == KeyState::Failed {
+            i18n::hotkey_busy(self.lang, &hotkey)
+        } else {
+            i18n::start_hint(self.lang, &hotkey)
+        };
+        let hint_y = 524.0;
+        let height = widgets::paragraph(&painter, pos2(MARGIN, hint_y), &line, CONTENT, p.ink_soft);
+        widgets::paragraph(
+            &painter,
+            pos2(MARGIN, hint_y + height + 1.0),
+            self.tr(Key::RecordingInMemory),
+            CONTENT,
+            p.ink_soft,
+        );
     }
+}
+
+/// Arrow keys step a focused numeric field; Enter leaves it. Called before the
+/// field is drawn, because a focused field consumes the keys it handles.
+/// Returns true when the value changed.
+fn step_field(ctx: &Context, key: &str, text: &mut String, min: i64, max: i64) -> bool {
+    let id = Id::unique(("edit", key));
+    if !ctx.memory(|m| m.has_focus(id)) {
+        return false;
+    }
+
+    let direction = ctx.input(|i| {
+        if i.key_pressed(UiKey::ArrowUp) {
+            Some(1)
+        } else if i.key_pressed(UiKey::ArrowDown) {
+            Some(-1)
+        } else {
+            None
+        }
+    });
+    if let Some(direction) = direction {
+        let current = read_number(text) as i64;
+        *text = (current + direction).clamp(min, max).to_string();
+        return true;
+    }
+    if ctx.input(|i| i.key_pressed(UiKey::Enter)) {
+        ctx.memory_mut(|m| m.surrender_focus(id));
+    }
+    false
 }

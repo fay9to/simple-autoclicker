@@ -1,41 +1,76 @@
-//! Palette, typography, drawing helpers and the small vector icons.
+//! Palette, typography and style. The colours are the four inks of a click
+//! pen: blue selects and starts, black prints, green is live, red records. The
+//! window is a frosted translucent barrel holding opaque white inserts.
 
+use std::sync::OnceLock;
+
+pub use crate::icons::{draw_icon, IconKind};
 use eframe::egui::{
-    Color32, Context, CornerRadius, FontFamily, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke,
-    TextStyle, Vec2, Visuals,
+    Color32, Context, CornerRadius, FontFamily, FontId, Painter, Rect, Stroke, TextStyle, Vec2,
+    Visuals,
 };
-use windows::core::w;
+use windows::core::{w, BOOL};
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+};
 
 use crate::settings::AppTheme;
 
+pub const RADIUS_CONTROL: u8 = 8;
+pub const RADIUS_BUTTON: u8 = 10;
+/// Corner radius of the window shell. It matches the rounding Windows 11 puts
+/// on the native window: any wider and the blurred desktop would show in the
+/// corners between the two arcs.
+pub const RADIUS_SHELL: u8 = 8;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
-    pub bg_top: Color32,
-    pub bg_bottom: Color32,
-    pub card: Color32,
-    pub card_border: Color32,
-    pub card_highlight: Color32,
-    /// Opaque surface for menus and dialogs, so text stays readable.
-    pub popup: Color32,
-    pub field: Color32,
-    pub field_border: Color32,
+    /// The barrel, painted over whatever is behind the window.
+    pub shell: Color32,
+    /// The same colour made opaque, for surfaces that must stay legible:
+    /// menus, dialogs and anything that must not show the desktop.
+    pub plate: Color32,
+    /// An opaque insert: a field, a selector track.
+    pub insert: Color32,
+    pub insert_hover: Color32,
+    /// One-pixel rules and resting borders.
+    pub line: Color32,
+    /// The rim of the barrel.
+    pub edge: Color32,
+    /// Black ink: text and printed marks.
     pub ink: Color32,
-    pub muted: Color32,
-    pub disabled_ink: Color32,
-    pub accent: Color32,
-    pub accent2: Color32,
-    pub on_accent: Color32,
-    pub soft: Color32,
-    pub soft_hover: Color32,
-    pub danger: Color32,
-    pub danger_soft: Color32,
-    pub danger_hover: Color32,
+    pub ink_soft: Color32,
+    pub ink_faint: Color32,
+    /// Resting ring of a radio button.
+    pub ring: Color32,
+    /// Blue ink: selection and the primary action.
+    pub blue: Color32,
+    pub on_blue: Color32,
+    /// Green ink: something is running or playing.
     pub green: Color32,
+    /// Red ink: something is being recorded.
+    pub red: Color32,
+    /// The colour that reads on a surface filled with green or red ink.
+    pub on_live: Color32,
     pub shadow: Color32,
-    pub disabled_surface: Color32,
-    pub border_focus: Color32,
+}
+
+/// The two inks that name a live state. Black and blue never do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ink {
+    Live,
+    Record,
+}
+
+impl Ink {
+    pub fn color(self, p: &Palette) -> Color32 {
+        match self {
+            Ink::Live => p.green,
+            Ink::Record => p.red,
+        }
+    }
 }
 
 fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
@@ -47,59 +82,64 @@ fn rgb(r: u8, g: u8, b: u8) -> Color32 {
 }
 
 impl Palette {
-    pub fn light() -> Self {
+    /// `frosted` is set when DWM blurs the desktop behind the window. Without
+    /// that blur the barrel takes a higher alpha, so text stays readable over
+    /// whatever a person has open.
+    pub fn light(frosted: bool) -> Self {
         Self {
-            bg_top: rgba(255, 255, 255, 250),
-            bg_bottom: rgba(236, 240, 249, 250),
-            card: rgba(255, 255, 255, 232),
-            card_border: rgba(24, 32, 56, 18),
-            card_highlight: rgba(255, 255, 255, 220),
-            popup: rgba(255, 255, 255, 251),
-            field: rgba(246, 248, 253, 240),
-            field_border: rgba(24, 32, 56, 30),
-            ink: rgb(24, 28, 38),
-            muted: rgb(108, 116, 134),
-            disabled_ink: rgb(172, 178, 192),
-            accent: rgb(91, 108, 255),
-            accent2: rgb(150, 92, 255),
-            on_accent: rgb(255, 255, 255),
-            soft: rgba(24, 32, 56, 9),
-            soft_hover: rgba(24, 32, 56, 16),
-            danger: rgb(224, 68, 78),
-            danger_soft: rgba(224, 68, 78, 26),
-            danger_hover: rgba(224, 68, 78, 44),
-            green: rgb(30, 158, 92),
-            shadow: Color32::from_black_alpha(38),
-            disabled_surface: rgba(24, 32, 56, 22),
-            border_focus: rgb(91, 108, 255),
+            shell: if frosted {
+                rgba(250, 250, 248, 197)
+            } else {
+                rgba(250, 250, 248, 240)
+            },
+            plate: rgb(243, 243, 241),
+            insert: rgb(255, 255, 255),
+            insert_hover: rgb(238, 238, 236),
+            line: rgba(27, 27, 29, 30),
+            edge: rgba(255, 255, 255, 150),
+            ink: rgb(27, 27, 29),
+            ink_soft: rgb(72, 72, 79),
+            ink_faint: rgb(150, 150, 156),
+            ring: rgb(139, 139, 145),
+            blue: rgb(31, 79, 216),
+            on_blue: rgb(255, 255, 255),
+            green: rgb(14, 122, 54),
+            red: rgb(198, 40, 40),
+            on_live: rgb(255, 255, 255),
+            shadow: Color32::from_black_alpha(70),
         }
     }
 
-    pub fn dark() -> Self {
+    pub fn dark(frosted: bool) -> Self {
         Self {
-            bg_top: rgba(19, 22, 30, 244),
-            bg_bottom: rgba(11, 13, 19, 244),
-            card: rgba(255, 255, 255, 11),
-            card_border: rgba(255, 255, 255, 20),
-            card_highlight: rgba(255, 255, 255, 26),
-            popup: rgba(32, 36, 46, 251),
-            field: rgba(255, 255, 255, 8),
-            field_border: rgba(255, 255, 255, 22),
-            ink: rgb(235, 238, 246),
-            muted: rgb(150, 159, 178),
-            disabled_ink: rgb(105, 113, 130),
-            accent: rgb(111, 124, 255),
-            accent2: rgb(166, 107, 255),
-            on_accent: rgb(255, 255, 255),
-            soft: rgba(255, 255, 255, 8),
-            soft_hover: rgba(255, 255, 255, 15),
-            danger: rgb(255, 108, 118),
-            danger_soft: rgba(255, 108, 118, 30),
-            danger_hover: rgba(255, 108, 118, 52),
-            green: rgb(74, 222, 128),
-            shadow: Color32::from_black_alpha(70),
-            disabled_surface: rgba(255, 255, 255, 14),
-            border_focus: rgb(132, 143, 255),
+            shell: if frosted {
+                rgba(22, 23, 25, 216)
+            } else {
+                rgba(22, 23, 25, 246)
+            },
+            plate: rgb(27, 28, 31),
+            insert: rgb(27, 28, 31),
+            insert_hover: rgb(38, 39, 43),
+            line: rgba(255, 255, 255, 30),
+            edge: rgba(255, 255, 255, 26),
+            ink: rgb(241, 241, 238),
+            ink_soft: rgb(174, 178, 185),
+            ink_faint: rgb(105, 110, 118),
+            ring: rgb(139, 143, 152),
+            blue: rgb(53, 98, 232),
+            on_blue: rgb(255, 255, 255),
+            green: rgb(79, 200, 111),
+            red: rgb(255, 107, 98),
+            on_live: rgb(16, 18, 20),
+            shadow: Color32::from_black_alpha(110),
+        }
+    }
+
+    pub fn new(dark: bool, frosted: bool) -> Self {
+        if dark {
+            Self::dark(frosted)
+        } else {
+            Self::light(frosted)
         }
     }
 }
@@ -110,148 +150,52 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     a.lerp_to_gamma(b, t.clamp(0.0, 1.0))
 }
 
+/// Scales the alpha of `color` by `t`.
 pub fn fade(color: Color32, t: f32) -> Color32 {
     let a = (color.a() as f32 * t.clamp(0.0, 1.0)).round() as u8;
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), a)
 }
 
-pub fn ease_out(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
+pub fn font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Proportional)
 }
 
-pub const RADIUS_CARD: u8 = 16;
-pub const RADIUS_CONTROL: u8 = 10;
-pub const RADIUS_BUTTON: u8 = 12;
-
-/// Vertical gradient with rounded top and bottom caps. egui meshes are not
-/// clipped by a corner radius, so the caps are drawn as separate rounded rects.
-pub fn vertical_gradient(painter: &Painter, rect: Rect, radius: u8, top: Color32, bottom: Color32) {
-    let r = radius as f32;
-    if rect.height() <= r * 2.0 + 1.0 {
-        painter.rect_filled(rect, CornerRadius::same(radius), mix(top, bottom, 0.5));
-        return;
-    }
-
-    painter.rect_filled(rect, CornerRadius::same(radius), top);
-
-    let middle = Rect::from_min_max(
-        Pos2::new(rect.left(), rect.top() + r),
-        Pos2::new(rect.right(), rect.bottom() - r),
-    );
-    let mut mesh = Mesh::default();
-    let start = mesh.vertices.len() as u32;
-    mesh.colored_vertex(middle.left_top(), top);
-    mesh.colored_vertex(middle.right_top(), top);
-    mesh.colored_vertex(middle.left_bottom(), bottom);
-    mesh.colored_vertex(middle.right_bottom(), bottom);
-    mesh.add_triangle(start, start + 1, start + 2);
-    mesh.add_triangle(start + 1, start + 3, start + 2);
-    painter.add(Shape::mesh(mesh));
-
-    painter.rect_filled(
-        Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + r)),
-        CornerRadius {
-            nw: radius,
-            ne: radius,
-            sw: 0,
-            se: 0,
-        },
-        top,
-    );
-    painter.rect_filled(
-        Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - r), rect.max),
-        CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: radius,
-            se: radius,
-        },
-        bottom,
-    );
+pub fn font_semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("semibold".into()))
 }
 
-/// Soft shadow made of a few translucent rounded rects, from wide and faint to
-/// tight and stronger.
-pub fn soft_shadow(
-    painter: &Painter,
-    rect: Rect,
-    radius: u8,
-    color: Color32,
-    spread: f32,
-    offset_y: f32,
-) {
-    let layers = 7;
-    for i in (1..=layers).rev() {
-        let t = i as f32 / layers as f32;
-        let grow = spread * t;
+/// Shadow for overlays only: menus and dialogs. It carries an offset and a
+/// soft blur; nothing else in the window is lifted off the barrel.
+pub fn soft_shadow(painter: &Painter, rect: Rect, radius: u8, color: Color32) {
+    for i in 1..=4 {
+        let t = i as f32 / 4.0;
+        let grow = 10.0 * t;
         let alpha = color.a() as f32 * (1.0 - t) * (1.0 - t);
-        let shifted = rect.translate(Vec2::new(0.0, offset_y * (1.0 - t * 0.6)));
         painter.rect_filled(
-            shifted.expand(grow),
+            rect.translate(Vec2::new(0.0, 3.0)).expand(grow),
             CornerRadius::same((radius as f32 + grow).round() as u8),
             Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha as u8),
         );
     }
 }
 
-/// Accent glow behind an element; `strength` is 0..1.
-pub fn glow(painter: &Painter, rect: Rect, radius: u8, color: Color32, strength: f32) {
-    if strength <= 0.001 {
-        return;
-    }
-    soft_shadow(
-        painter,
-        rect,
-        radius,
-        fade(color, 0.55 * strength.clamp(0.0, 1.0)),
-        12.0,
-        2.0,
-    );
+/// True when Windows is set to show fewer animations.
+pub fn reduce_motion() -> bool {
+    static REDUCE: OnceLock<bool> = OnceLock::new();
+    *REDUCE.get_or_init(|| {
+        let mut on = BOOL(0);
+        let found = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some(&mut on as *mut BOOL as *mut core::ffi::c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+        };
+        !found || !on.as_bool()
+    })
 }
-
-/// Soft radial blob: a mesh fan with interpolated alpha, so there are no
-/// visible rings or banding.
-pub fn soft_circle(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
-    const SEGMENTS: usize = 72;
-    let mid = Color32::from_rgba_unmultiplied(
-        color.r(),
-        color.g(),
-        color.b(),
-        (color.a() as f32 * 0.55) as u8,
-    );
-    let edge = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
-
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(center, color);
-
-    let mid_start = mesh.vertices.len() as u32;
-    for i in 0..=SEGMENTS {
-        let angle = i as f32 * std::f32::consts::TAU / SEGMENTS as f32;
-        mesh.colored_vertex(center + Vec2::new(angle.cos(), angle.sin()) * radius * 0.45, mid);
-    }
-
-    let edge_start = mesh.vertices.len() as u32;
-    for i in 0..=SEGMENTS {
-        let angle = i as f32 * std::f32::consts::TAU / SEGMENTS as f32;
-        mesh.colored_vertex(center + Vec2::new(angle.cos(), angle.sin()) * radius, edge);
-    }
-
-    for i in 0..SEGMENTS as u32 {
-        mesh.add_triangle(0, mid_start + i, mid_start + i + 1);
-        mesh.add_triangle(mid_start + i, edge_start + i, mid_start + i + 1);
-        mesh.add_triangle(mid_start + i + 1, edge_start + i, edge_start + i + 1);
-    }
-
-    painter.add(Shape::mesh(mesh));
-}
-
-/// Drops the alpha channel, for shapes that are used as an eraser.
-pub fn opaque(color: Color32) -> Color32 {
-    Color32::from_rgb(color.r(), color.g(), color.b())
-}
-
-// --------------------------------------------------------------------- fonts
 
 /// Reads the Windows "dark mode for apps" preference.
 pub fn system_prefers_dark() -> bool {
@@ -279,28 +223,9 @@ pub fn resolve(mode: AppTheme) -> bool {
     }
 }
 
-pub fn font_caption() -> FontId {
-    FontId::new(10.8, FontFamily::Proportional)
-}
-
-pub fn font_small() -> FontId {
-    FontId::new(11.8, FontFamily::Proportional)
-}
-
-pub fn font_body() -> FontId {
-    FontId::new(12.6, FontFamily::Proportional)
-}
-
-pub fn font_field() -> FontId {
-    FontId::new(13.6, FontFamily::Proportional)
-}
-
-pub fn font_semibold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("semibold".into()))
-}
-
-/// Loads Segoe UI (and its semibold weight) so the app looks native and has
-/// Cyrillic plus Western European glyphs.
+/// Loads Segoe UI and its semibold weight, which carry Cyrillic and Western
+/// European glyphs. Numerals default to tabular widths, so measured values do
+/// not jitter as they change.
 pub fn install_fonts(ctx: &Context) {
     use eframe::egui::FontDefinitions;
     use std::sync::Arc;
@@ -310,10 +235,9 @@ pub fn install_fonts(ctx: &Context) {
         return;
     };
 
-    fonts.font_data.insert(
-        "segoe".to_owned(),
-        Arc::new(eframe::egui::FontData::from_owned(regular)),
-    );
+    fonts
+        .font_data
+        .insert("segoe".to_owned(), Arc::new(eframe::egui::FontData::from_owned(regular)));
     fonts
         .families
         .entry(FontFamily::Proportional)
@@ -352,37 +276,31 @@ pub fn apply_style(ctx: &Context, palette: &Palette, dark: bool) {
     };
     visuals.override_text_color = Some(palette.ink);
     visuals.panel_fill = Color32::TRANSPARENT;
-    visuals.window_fill = palette.popup;
-    visuals.window_stroke = Stroke::new(1.0, palette.card_border);
-    visuals.window_corner_radius = CornerRadius::same(14);
-    visuals.menu_corner_radius = CornerRadius::same(12);
-    visuals.extreme_bg_color = palette.field;
-    visuals.faint_bg_color = palette.soft;
-    visuals.selection.bg_fill = fade(palette.accent, 0.35);
+    visuals.window_fill = palette.plate;
+    visuals.window_stroke = Stroke::new(1.0, palette.line);
+    visuals.window_corner_radius = CornerRadius::same(RADIUS_SHELL);
+    visuals.extreme_bg_color = palette.insert;
+    visuals.selection.bg_fill = fade(palette.blue, 0.28);
     visuals.selection.stroke = Stroke::new(1.0, palette.ink);
-    visuals.widgets.noninteractive.bg_fill = palette.card;
+    visuals.widgets.noninteractive.bg_fill = palette.insert;
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, palette.ink);
-    visuals.widgets.inactive.bg_fill = palette.field;
+    visuals.widgets.inactive.bg_fill = palette.insert;
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, palette.ink);
-    visuals.widgets.hovered.bg_fill = palette.soft_hover;
+    visuals.widgets.hovered.bg_fill = palette.insert_hover;
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, palette.ink);
-    visuals.widgets.active.bg_fill = palette.soft_hover;
+    visuals.widgets.active.bg_fill = palette.insert_hover;
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, palette.ink);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
-    visuals.widgets.active.corner_radius = CornerRadius::same(8);
-    visuals.text_cursor.stroke = Stroke::new(1.6, palette.ink);
+    visuals.text_cursor.stroke = Stroke::new(1.6, palette.blue);
     style.visuals = visuals;
 
     style.spacing.item_spacing = Vec2::new(8.0, 8.0);
-    style.spacing.button_padding = Vec2::new(8.0, 4.0);
-    style.spacing.menu_margin = eframe::egui::Margin::same(6);
 
+    // A tight scale: each step is about 1.1, as on a working screen.
     style.text_styles = [
-        (TextStyle::Small, FontId::new(11.0, FontFamily::Proportional)),
-        (TextStyle::Body, font_body()),
-        (TextStyle::Button, font_semibold(12.6)),
-        (TextStyle::Heading, font_semibold(18.0)),
+        (TextStyle::Small, font(11.5)),
+        (TextStyle::Body, font(13.5)),
+        (TextStyle::Button, font_semibold(13.5)),
+        (TextStyle::Heading, font_semibold(16.0)),
         (TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace)),
     ]
     .into();
@@ -395,185 +313,4 @@ pub fn apply_style(ctx: &Context, palette: &Palette, dark: bool) {
     });
     ctx.set_style_of(eframe::egui::Theme::Dark, style.clone());
     ctx.set_style_of(eframe::egui::Theme::Light, style);
-}
-
-// --------------------------------------------------------------------- icons
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum IconKind {
-    Play,
-    Record,
-    Stop,
-    More,
-    Pick,
-    Sun,
-    Moon,
-    Globe,
-    Minus,
-    Close,
-    ChevronLeft,
-    Cursor,
-}
-
-/// Draws one of the vector icons. `erase` is the colour behind the icon; it is
-/// only used by the crescent moon, which is a circle with a bite taken out.
-pub fn draw_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32, erase: Color32) {
-    let w = rect.width();
-    let h = rect.height();
-    let (l, t) = (rect.left(), rect.top());
-
-    match kind {
-        IconKind::Play => {
-            painter.add(Shape::convex_polygon(
-                vec![
-                    Pos2::new(l + w * 0.18, t + h * 0.08),
-                    Pos2::new(l + w * 0.92, t + h * 0.50),
-                    Pos2::new(l + w * 0.18, t + h * 0.92),
-                ],
-                color,
-                Stroke::NONE,
-            ));
-        }
-        IconKind::Record => {
-            painter.circle_filled(rect.center(), w * 0.46, color);
-        }
-        IconKind::Stop => {
-            let s = w * 0.60;
-            painter.rect_filled(
-                Rect::from_center_size(rect.center(), Vec2::splat(s)),
-                CornerRadius::same((s * 0.22).round() as u8),
-                color,
-            );
-        }
-        IconKind::More => {
-            let d = w * 0.21;
-            let gap = d * 0.6;
-            let total = d * 3.0 + gap * 2.0;
-            let mut x = rect.center().x - total * 0.5;
-            let y = rect.center().y;
-            for _ in 0..3 {
-                painter.circle_filled(Pos2::new(x + d * 0.5, y), d * 0.5, color);
-                x += d + gap;
-            }
-        }
-        IconKind::Pick => {
-            let stroke = Stroke::new((w * 0.15).max(1.5), color);
-            let c = rect.center();
-            let r = w * 0.28;
-            painter.circle_stroke(c, r, stroke);
-            painter.line_segment([Pos2::new(c.x, t), Pos2::new(c.x, t + h * 0.16)], stroke);
-            painter.line_segment(
-                [Pos2::new(c.x, rect.bottom() - h * 0.16), Pos2::new(c.x, rect.bottom())],
-                stroke,
-            );
-            painter.line_segment([Pos2::new(l, c.y), Pos2::new(l + w * 0.16, c.y)], stroke);
-            painter.line_segment(
-                [Pos2::new(rect.right() - w * 0.16, c.y), Pos2::new(rect.right(), c.y)],
-                stroke,
-            );
-            painter.circle_filled(c, (r * 0.22).max(1.0), color);
-        }
-        IconKind::Sun => {
-            let size = w.min(h);
-            let c = rect.center();
-            let core = size * 0.22;
-            painter.circle_filled(c, core, color);
-            let stroke = Stroke::new((size * 0.09).max(1.4), color);
-            for i in 0..8 {
-                let angle = i as f32 * std::f32::consts::PI / 4.0;
-                let r0 = core * 1.9;
-                let r1 = size * 0.46;
-                let dir = Vec2::new(angle.cos(), angle.sin());
-                painter.line_segment([c + dir * r0, c + dir * r1], stroke);
-            }
-        }
-        IconKind::Moon => {
-            let size = w.min(h);
-            painter.circle_filled(rect.center(), size * 0.48, color);
-            painter.circle_filled(
-                rect.center() + Vec2::new(size * 0.32, -size * 0.10),
-                size * 0.41,
-                erase,
-            );
-        }
-        IconKind::Globe => {
-            let c = rect.center();
-            let r = w * 0.44;
-            let stroke = Stroke::new((w * 0.10).max(1.2), color);
-            painter.circle_stroke(c, r, stroke);
-            painter.line_segment(
-                [Pos2::new(c.x - r, c.y), Pos2::new(c.x + r, c.y)],
-                stroke,
-            );
-            let mut left = Vec::new();
-            let mut right = Vec::new();
-            for i in 0..=24 {
-                let a = -std::f32::consts::FRAC_PI_2
-                    + i as f32 * std::f32::consts::PI / 24.0;
-                let dx = r * 0.52 * a.sin();
-                let dy = r * a.cos();
-                left.push(Pos2::new(c.x - dx.abs(), c.y + dy));
-                right.push(Pos2::new(c.x + dx.abs(), c.y + dy));
-            }
-            painter.add(Shape::line(left, stroke));
-            painter.add(Shape::line(right, stroke));
-        }
-        IconKind::Minus => {
-            let stroke = Stroke::new((w * 0.11).max(1.5), color);
-            painter.line_segment(
-                [
-                    Pos2::new(l + w * 0.18, rect.center().y),
-                    Pos2::new(rect.right() - w * 0.18, rect.center().y),
-                ],
-                stroke,
-            );
-        }
-        IconKind::Close => {
-            let stroke = Stroke::new((w * 0.11).max(1.5), color);
-            let m = w * 0.24;
-            painter.line_segment(
-                [
-                    Pos2::new(l + m, t + m),
-                    Pos2::new(rect.right() - m, rect.bottom() - m),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(rect.right() - m, t + m),
-                    Pos2::new(l + m, rect.bottom() - m),
-                ],
-                stroke,
-            );
-        }
-        IconKind::ChevronLeft => {
-            let stroke = Stroke::new((w * 0.12).max(1.6), color);
-            let c = rect.center();
-            painter.line_segment(
-                [Pos2::new(c.x + w * 0.14, c.y - h * 0.24), Pos2::new(c.x - w * 0.14, c.y)],
-                stroke,
-            );
-            painter.line_segment(
-                [Pos2::new(c.x - w * 0.14, c.y), Pos2::new(c.x + w * 0.14, c.y + h * 0.24)],
-                stroke,
-            );
-        }
-        IconKind::Cursor => {
-            let points = vec![
-                Pos2::new(l + w * 0.28, t + h * 0.10),
-                Pos2::new(l + w * 0.28, t + h * 0.86),
-                Pos2::new(l + w * 0.44, t + h * 0.69),
-                Pos2::new(l + w * 0.56, t + h * 0.95),
-                Pos2::new(l + w * 0.69, t + h * 0.89),
-                Pos2::new(l + w * 0.57, t + h * 0.64),
-                Pos2::new(l + w * 0.77, t + h * 0.61),
-            ];
-            painter.add(eframe::egui::epaint::PathShape {
-                points,
-                closed: true,
-                fill: color,
-                stroke: Default::default(),
-            });
-        }
-    }
 }

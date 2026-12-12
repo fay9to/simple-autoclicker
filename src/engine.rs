@@ -1,7 +1,7 @@
 //! The clicking loop. Runs on a worker thread, keeps its own precise clock and
 //! reports state through atomics so the UI can poll it without locking.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -23,8 +23,11 @@ pub struct ClickConfig {
 #[derive(Default)]
 pub struct Engine {
     running: Arc<AtomicBool>,
-    finished: Arc<AtomicBool>,
     clicks: Arc<AtomicU32>,
+    /// Bumped on every start, so a thread can tell whether its run was replaced.
+    runs: Arc<AtomicU64>,
+    /// Stop request for the current run only.
+    stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -37,8 +40,9 @@ impl Engine {
         self.running.load(Ordering::SeqCst)
     }
 
-    pub fn take_finished(&self) -> bool {
-        self.finished.swap(false, Ordering::SeqCst)
+    /// Clicks made in the current run, or in the last one once it has ended.
+    pub fn clicks(&self) -> u32 {
+        self.clicks.load(Ordering::SeqCst)
     }
 
     pub fn start(&mut self, settings: ClickConfig) {
@@ -47,11 +51,17 @@ impl Engine {
         }
 
         let running = Arc::clone(&self.running);
-        let finished = Arc::clone(&self.finished);
         let clicks = Arc::clone(&self.clicks);
+        let runs = Arc::clone(&self.runs);
+        let run = runs.fetch_add(1, Ordering::SeqCst) + 1;
+
+        // A fresh flag per run: a thread left over from the previous run is
+        // still asleep inside its interval and watches this flag, not the
+        // shared `running` state, so the next start cannot revive it.
+        let stop = Arc::new(AtomicBool::new(false));
+        self.stop = Arc::clone(&stop);
 
         running.store(true, Ordering::SeqCst);
-        finished.store(false, Ordering::SeqCst);
         clicks.store(0, Ordering::SeqCst);
 
         self.thread = std::thread::Builder::new()
@@ -63,7 +73,7 @@ impl Engine {
                 let mut count: u32 = 0;
                 let limit = settings.repeat_count.max(1);
 
-                while running.load(Ordering::SeqCst) {
+                while !stop.load(Ordering::SeqCst) {
                     if settings.fixed_position {
                         native::set_cursor_pos(settings.x, settings.y);
                     }
@@ -84,7 +94,7 @@ impl Engine {
                         next = now;
                     }
 
-                    while running.load(Ordering::SeqCst) {
+                    while !stop.load(Ordering::SeqCst) {
                         let now = Instant::now();
                         if next <= now {
                             break;
@@ -98,13 +108,17 @@ impl Engine {
                     }
                 }
 
-                running.store(false, Ordering::SeqCst);
-                finished.store(true, Ordering::SeqCst);
+                // Only the newest run reports back: a thread that finishes
+                // late must not clear the state of the run that replaced it.
+                if runs.load(Ordering::SeqCst) == run {
+                    running.store(false, Ordering::SeqCst);
+                }
             })
             .ok();
     }
 
     pub fn stop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
+        self.stop.store(true, Ordering::SeqCst);
     }
 }
