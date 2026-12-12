@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use crate::hooks::Hook;
 use crate::native::{self, MouseButtonKind};
+use crate::ruler::Mark;
+use crate::theme::Ink;
 
 #[derive(Clone, Copy, Debug)]
 pub struct RecordedEvent {
@@ -27,6 +29,8 @@ pub struct Recorder {
     start: Instant,
     last_move_ms: i64,
     last_move: (i32, i32),
+    /// When the playback thread started its clock.
+    play_started: Option<Instant>,
     play_stop: Arc<AtomicBool>,
     play_thread: Option<JoinHandle<()>>,
 }
@@ -42,9 +46,34 @@ impl Recorder {
             start: Instant::now(),
             last_move_ms: -1000,
             last_move: (0, 0),
+            play_started: None,
             play_stop: Arc::new(AtomicBool::new(false)),
             play_thread: None,
         }
+    }
+
+    /// Length of the recording: the time of its last event.
+    pub fn duration_ms(&self) -> i64 {
+        self.events.last().map_or(0, |event| event.time_ms)
+    }
+
+    /// One recorded event as a tick for the ink ruler: a click leaves a tall
+    /// mark, a movement a short one.
+    pub fn mark(&self, index: usize) -> Option<Mark> {
+        let event = self.events.get(index)?;
+        Some(Mark {
+            at: self.start + Duration::from_millis(event.time_ms.max(0) as u64),
+            ink: Ink::Record,
+            tall: !event.is_move && event.down,
+        })
+    }
+
+    /// How far playback is into the take; `None` while nothing plays.
+    pub fn play_elapsed_ms(&self) -> Option<i64> {
+        if !self.playing {
+            return None;
+        }
+        self.play_started.map(|at| at.elapsed().as_millis() as i64)
     }
 
     pub fn click_count(&self) -> usize {
@@ -87,16 +116,14 @@ impl Recorder {
                 continue;
             }
 
-            if !event.is_move {
-                if !minimized {
-                    if let Some((left, top, right, bottom)) = own_window {
-                        if event.x >= left
-                            && event.x < right
-                            && event.y >= top
-                            && event.y < bottom
-                        {
-                            continue;
-                        }
+            if !event.is_move && !minimized {
+                if let Some((left, top, right, bottom)) = own_window {
+                    if event.x >= left
+                        && event.x < right
+                        && event.y >= top
+                        && event.y < bottom
+                    {
+                        continue;
                     }
                 }
             }
@@ -132,6 +159,7 @@ impl Recorder {
         }
 
         self.playing = true;
+        self.play_started = Some(Instant::now());
         self.play_stop.store(false, Ordering::SeqCst);
         let events = self.events.clone();
         let stop = Arc::clone(&self.play_stop);
@@ -140,6 +168,9 @@ impl Recorder {
             .name("auto-clicker-playback".into())
             .spawn(move || {
                 let clock = Instant::now();
+                // Buttons the playback has pressed and not released yet.
+                let mut held = [false; 3];
+
                 for event in events {
                     while !stop.load(Ordering::SeqCst) {
                         let now = clock.elapsed().as_millis() as i64;
@@ -150,13 +181,29 @@ impl Recorder {
                         std::thread::sleep(Duration::from_millis((left as u64).min(20)));
                     }
 
+                    // A stop in the middle of a click must not leave the
+                    // button held down in the target app.
                     if stop.load(Ordering::SeqCst) {
-                        return;
+                        break;
                     }
 
                     native::move_absolute(event.x, event.y);
                     if !event.is_move {
                         native::send_button(event.button, event.down);
+                        held[event.button as usize] = event.down;
+                    }
+                }
+
+                for (button, is_down) in [
+                    MouseButtonKind::Left,
+                    MouseButtonKind::Right,
+                    MouseButtonKind::Middle,
+                ]
+                .into_iter()
+                .zip(held)
+                {
+                    if is_down {
+                        native::send_button(button, false);
                     }
                 }
             })

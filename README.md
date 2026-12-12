@@ -21,9 +21,10 @@ installer, no background services — just one small `SimpleAutoClicker.exe`.
   the Windows display language and switchable at any time.
 - **Remembers everything** — theme, language, hotkeys and minimize options survive a restart.
 
-The window is a compact, fixed-size 480×640 panel with a custom title bar, frosted
-glass cards, a drifting gradient backdrop and animated controls. It cannot be
-maximized or made fullscreen — by design.
+The window is a compact, fixed-size 480×640 panel with a custom title bar. It is a
+frosted translucent barrel over the desktop, with a printed ruler under the title
+bar that takes a tick of ink for every click: green while clicking, red while
+recording. It cannot be maximized or made fullscreen — by design.
 
 ## Screenshots
 
@@ -113,7 +114,7 @@ cargo build --release
 | Path | Purpose |
 | --- | --- |
 | `src/main.rs` | entry point and the fixed-size translucent window |
-| `src/app/mod.rs` | application state, custom title bar, background and update loop |
+| `src/app/mod.rs` | application state, title bar, ink ruler, status line and update loop |
 | `src/app/main_screen.rs` | main window layout and actions |
 | `src/app/advanced_screen.rs` | record & playback screen |
 | `src/app/menus.rs` | popup menus and their actions |
@@ -121,10 +122,12 @@ cargo build --release
 | `src/record.rs` | recording storage, filtering and playback thread |
 | `src/hooks.rs` | low-level mouse hook used by the recorder |
 | `src/hotkeys.rs` | global hotkeys on a dedicated message-loop thread |
-| `src/native.rs` | Win32 calls: mouse input, window lookup, size lock, DWM styling |
+| `src/native.rs` | Win32 calls: mouse input, window lookup, size lock, DWM styling and backdrop |
 | `src/i18n.rs` | translations for all four languages |
-| `src/theme.rs` | palettes, gradients, shadows, fonts and vector icons |
-| `src/widgets.rs` | animated cards, buttons, fields, selects, radios and menus |
+| `src/theme.rs` | palette, typography, shadows and fonts |
+| `src/icons.rs` | vector icons |
+| `src/ruler.rs` | memory of the ink ruler's ticks |
+| `src/widgets.rs` | buttons, key caps, segmented selectors, fields, the ink ruler and menus |
 | `src/dialogs.rs` | modal dialogs drawn inside the window |
 | `src/settings.rs` | settings file |
 | `src/keys.rs` | virtual-key names and conversions |

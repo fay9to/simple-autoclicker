@@ -5,17 +5,24 @@ use std::mem::size_of;
 
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Dwm::{
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWM_SYSTEMBACKDROP_TYPE,
+    DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE,
+};
 use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, MOUSE_EVENT_FLAGS,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
+    MOUSE_EVENT_FLAGS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetCursorPos, GetSystemMetrics, GetWindowLongW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetCursorPos, SetWindowLongW, GWL_STYLE,
-    SM_CXSCREEN, SM_CYSCREEN, WS_MAXIMIZEBOX, WS_THICKFRAME,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_MAXIMIZEBOX,
+    WS_THICKFRAME,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -86,19 +93,26 @@ pub fn cursor_pos() -> (i32, i32) {
     (point.x, point.y)
 }
 
-pub fn screen_size() -> (i32, i32) {
-    let w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-    let h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-    (w.max(1), h.max(1))
-}
-
 /// Absolute move through `SendInput`, so the low-level hook (and thus remote
-/// desktop tools) can see the motion.
+/// desktop tools) can see the motion. The position is mapped onto the whole
+/// virtual desktop: without `MOUSEEVENTF_VIRTUALDESK` it would be relative to
+/// the primary monitor and land wrong on every other one.
 pub fn move_absolute(x: i32, y: i32) {
-    let (w, h) = screen_size();
-    let nx = ((x as f64) * 65535.0 / ((w - 1).max(1) as f64)).round() as i32;
-    let ny = ((y as f64) * 65535.0 / ((h - 1).max(1) as f64)).round() as i32;
-    let input = mouse_input(nx, ny, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE);
+    let (left, top, w, h) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
+        )
+    };
+    let nx = ((x - left) as f64 * 65535.0 / ((w - 1).max(1) as f64)).round() as i32;
+    let ny = ((y - top) as f64 * 65535.0 / ((h - 1).max(1) as f64)).round() as i32;
+    let input = mouse_input(
+        nx,
+        ny,
+        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+    );
     send(&[input]);
 }
 
@@ -180,6 +194,35 @@ pub fn set_dark_title_bar(hwnd: HWND, dark: bool) {
             attribute = windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(19);
             let _ = DwmSetWindowAttribute(hwnd, attribute, ptr, bytes);
         }
+    }
+}
+
+/// Asks DWM to blur whatever is behind the window: the system backdrop that
+/// Windows 11 calls "transient". It shows only where the window is painted
+/// transparent. Returns false when the system refuses or is too old, and the
+/// barrel then takes a more opaque fill.
+pub fn enable_backdrop(hwnd: HWND) -> bool {
+    unsafe {
+        // The backdrop is drawn as part of the window frame, so the client
+        // area has to be declared frame first.
+        let margins = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        if DwmExtendFrameIntoClientArea(hwnd, &margins).is_err() {
+            return false;
+        }
+
+        let backdrop = DWMSBT_TRANSIENTWINDOW;
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop as *const DWM_SYSTEMBACKDROP_TYPE as *const core::ffi::c_void,
+            size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        )
+        .is_ok()
     }
 }
 

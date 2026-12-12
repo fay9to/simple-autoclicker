@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
+    MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW, TranslateMessage, MSG,
@@ -72,10 +72,12 @@ impl Hotkeys {
                         for command in commands {
                             let Command::Set { id, vk, reply } = command;
                             let _ = UnregisterHotKey(None, id);
+                            // MOD_NOREPEAT: holding the key must not toggle the
+                            // action once per keyboard auto-repeat.
                             let ok = if vk == 0 {
                                 true
                             } else {
-                                RegisterHotKey(None, id, HOT_KEY_MODIFIERS(0), vk).is_ok()
+                                RegisterHotKey(None, id, MOD_NOREPEAT, vk).is_ok()
                             };
                             let _ = reply.send(ok);
                         }

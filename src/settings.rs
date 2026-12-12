@@ -37,8 +37,8 @@ impl AppTheme {
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub theme: AppTheme,
-    /// `None` until the settings file has been written once; the first launch
-    /// then follows the Windows UI language.
+    /// `None` while the app follows the Windows UI language, i.e. until the
+    /// user picks a language in the menu.
     pub language: Option<Lang>,
     /// Virtual-key code for Start/Stop, F6 by default.
     pub hotkey: u32,
@@ -130,11 +130,13 @@ impl Settings {
             return;
         }
 
-        let language = self.language.unwrap_or(Lang::En);
+        // "auto" keeps following the Windows display language until the user
+        // picks one; any other value would pin the language on the first save.
+        let language = self.language.map(Lang::code).unwrap_or("auto");
         let text = format!(
             "theme={}\nlanguage={}\nhotkey={}\nplayback_hotkey={}\nrecord_hotkey={}\nminimize_when_playing={}\nminimize_when_recording={}\n",
             self.theme.as_str(),
-            language.code(),
+            language,
             self.hotkey,
             self.playback_hotkey,
             self.record_hotkey,
@@ -143,5 +145,53 @@ impl Settings {
         );
 
         let _ = fs::write(dir.join("settings.ini"), text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Points the settings folder at a fresh temporary directory. Both cases
+    /// run in one test: they share the process environment.
+    fn scratch(name: &str) {
+        let dir = std::env::temp_dir().join(format!("simple-autoclicker-settings-{name}"));
+        let _ = fs::remove_dir_all(&dir);
+        std::env::set_var("LOCALAPPDATA", &dir);
+    }
+
+    #[test]
+    fn settings_file_round_trips() {
+        scratch("picked");
+        Settings {
+            theme: AppTheme::Dark,
+            language: Some(Lang::De),
+            hotkey: 0x78,
+            playback_hotkey: 0x79,
+            record_hotkey: 0x7A,
+            minimize_when_playing: true,
+            minimize_when_recording: false,
+        }
+        .save();
+
+        let saved = Settings::load();
+        assert_eq!(saved.theme, AppTheme::Dark);
+        assert_eq!(saved.language, Some(Lang::De));
+        assert_eq!(saved.hotkey, 0x78);
+        assert_eq!(saved.playback_hotkey, 0x79);
+        assert_eq!(saved.record_hotkey, 0x7A);
+        assert!(saved.minimize_when_playing);
+        assert!(!saved.minimize_when_recording);
+
+        // Saving anything else must not pin the language to English while the
+        // app is still following the Windows display language.
+        scratch("unpicked");
+        let mut settings = Settings::default();
+        settings.theme = AppTheme::Light;
+        settings.save();
+
+        let saved = Settings::load();
+        assert_eq!(saved.theme, AppTheme::Light);
+        assert_eq!(saved.language, None);
     }
 }

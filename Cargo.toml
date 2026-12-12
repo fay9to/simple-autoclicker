@@ -1,6 +1,6 @@
 [package]
 name = "simple-autoclicker"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Simple Auto Clicker - a lightweight Windows auto clicker with record & playback"
 license = "MIT"
@@ -19,6 +19,7 @@ windows = { version = "0.62", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_Threading",
+    "Win32_UI_Controls",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }

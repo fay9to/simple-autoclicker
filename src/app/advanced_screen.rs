@@ -1,35 +1,28 @@
-//! Record & playback screen.
+//! Record & playback screen: the two selector tiles, the numbers of the
+//! current take and the menu behind "More".
 
-use eframe::egui::{Align2, Context, Pos2, Rect, Ui, Vec2};
+use eframe::egui::{Align2, Context, CornerRadius, Pos2, Stroke, StrokeKind, Ui};
 
-use crate::i18n::Key;
-use crate::theme::{font_semibold, font_small, IconKind};
+use crate::i18n::{self, Key};
+use crate::keys::key_name;
+use crate::theme::{fade, font, font_semibold, IconKind};
 use crate::widgets::{self, BtnStyle};
 
-use super::{App, Menu};
-
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h))
-}
+use super::{format_span, group, pos2, rect, App, Menu, CONTENT, MARGIN};
 
 impl App {
     pub(super) fn draw_advanced(&mut self, ctx: &Context, ui: &mut Ui, enabled: bool) {
         let p = self.palette;
+        let painter = ui.painter().clone();
+        let playing = self.is_playing();
+        let recording = self.is_recording();
+        let tile_w = (CONTENT - 12.0) * 0.5;
 
-        let hint = self.tr(Key::RecordHint);
-        let galley = ui
-            .painter()
-            .layout(hint.to_string(), font_small(), p.muted, 440.0);
-        ui.painter()
-            .galley(Pos2::new(20.0, 78.0), galley, p.muted);
-
-        let playing = self.rec.playing;
-        let recording = self.rec.recording;
-
-        let play_rect = rect(20.0, 116.0, 214.0, 180.0);
+        // ---- the two actions ----
+        let top = 90.0;
         let play = widgets::tile(
             ui,
-            play_rect,
+            rect(MARGIN, top, tile_w, 150.0),
             "play-tile",
             if playing { IconKind::Stop } else { IconKind::Play },
             if playing {
@@ -38,7 +31,7 @@ impl App {
                 self.tr(Key::Playback)
             },
             self.tr(Key::PlaybackHint),
-            if playing { p.danger } else { p.green },
+            p.green,
             playing,
             enabled && !recording,
             &p,
@@ -47,23 +40,18 @@ impl App {
             self.toggle_playback(ctx);
         }
 
-        let record_rect = rect(246.0, 116.0, 214.0, 180.0);
         let record = widgets::tile(
             ui,
-            record_rect,
+            rect(MARGIN + tile_w + 12.0, top, tile_w, 150.0),
             "record-tile",
-            if recording {
-                IconKind::Stop
-            } else {
-                IconKind::Record
-            },
+            if recording { IconKind::Stop } else { IconKind::Record },
             if recording {
                 self.tr(Key::StopRecording)
             } else {
                 self.tr(Key::Record)
             },
             self.tr(Key::RecordHintTile),
-            p.danger,
+            p.red,
             recording,
             enabled && !playing,
             &p,
@@ -72,57 +60,64 @@ impl App {
             self.toggle_recording(ctx);
         }
 
-        // ---- recording details ----
-        widgets::card(
-            ui.painter(),
-            rect(20.0, 312.0, 440.0, 128.0),
-            self.tr(Key::Details),
-            &p,
-        );
-
-        let stats = [
-            (self.rec.click_count(), Key::Clicks),
-            (self.rec.move_count(), Key::Moves),
-            (self.rec.events.len(), Key::Events),
-        ];
-        for (index, (value, label)) in stats.iter().enumerate() {
-            let center = 105.0 + index as f32 * 135.0;
-            ui.painter().text(
-                Pos2::new(center, 372.0),
-                Align2::CENTER_CENTER,
-                value.to_string(),
-                font_semibold(25.0),
-                if *value > 0 { p.ink } else { p.muted },
-            );
-            ui.painter().text(
-                Pos2::new(center, 400.0),
-                Align2::CENTER_CENTER,
-                self.tr(*label),
-                font_small(),
-                p.muted,
-            );
-        }
+        // ---- numbers of the take ----
+        widgets::label(&painter, pos2(MARGIN, 272.0), self.tr(Key::Details), &p);
+        let block = rect(MARGIN, 285.0, CONTENT, 96.0);
         if self.rec.events.is_empty() {
-            ui.painter().text(
-                Pos2::new(240.0, 424.0),
+            // Dashed, like a key cap without a hotkey: nothing in the take yet.
+            widgets::dashed_box(&painter, block.shrink(0.5), fade(p.ring, 0.8));
+            painter.text(
+                block.center(),
                 Align2::CENTER_CENTER,
                 self.tr(Key::NothingRecorded),
-                font_small(),
-                p.disabled_ink,
+                font(13.0),
+                p.ink_faint,
             );
+        } else {
+            painter.rect_filled(block, CornerRadius::same(10), p.insert);
+            painter.rect_stroke(
+                block,
+                CornerRadius::same(10),
+                Stroke::new(1.0, p.line),
+                StrokeKind::Inside,
+            );
+            let stats = [
+                (self.rec.click_count().to_string(), self.tr(Key::Clicks)),
+                (group(self.rec.move_count() as u64), self.tr(Key::Moves)),
+                (
+                    format_span(self.lang, self.rec.duration_ms().max(0) as u64),
+                    self.tr(Key::Duration),
+                ),
+            ];
+            for (index, (value, label)) in stats.iter().enumerate() {
+                let x = MARGIN + CONTENT * (index as f32 + 0.5) / 3.0;
+                painter.text(
+                    Pos2::new(x, block.top() + 38.0),
+                    Align2::CENTER_CENTER,
+                    value,
+                    font_semibold(22.0),
+                    p.ink,
+                );
+                painter.text(
+                    Pos2::new(x, block.top() + 68.0),
+                    Align2::CENTER_CENTER,
+                    *label,
+                    font(11.5),
+                    p.ink_soft,
+                );
+            }
         }
 
-        // ---- bottom buttons ----
-        let more_rect = rect(20.0, 456.0, 214.0, 44.0);
+        // ---- menu and clear ----
+        // The row sits high enough for the menu to open downwards under it.
+        let more_rect = rect(MARGIN, 395.0, tile_w, 40.0);
         if widgets::button(
             ui,
             more_rect,
             "more",
-            self.tr(Key::More),
-            BtnStyle::Ghost,
             Some(IconKind::More),
-            14.0,
-            None,
+            self.tr(Key::More),
+            BtnStyle::Quiet,
             enabled,
             &p,
         )
@@ -130,17 +125,14 @@ impl App {
         {
             self.toggle_menu(Menu::More(more_rect));
         }
-
         let can_clear = enabled && !recording && !playing && !self.rec.events.is_empty();
         if widgets::button(
             ui,
-            rect(246.0, 456.0, 214.0, 44.0),
+            rect(MARGIN + tile_w + 12.0, 395.0, tile_w, 40.0),
             "clear",
+            None,
             self.tr(Key::ClearRecording),
-            BtnStyle::Ghost,
-            None,
-            0.0,
-            None,
+            BtnStyle::Quiet,
             can_clear,
             &p,
         )
@@ -149,15 +141,17 @@ impl App {
             self.rec.events.clear();
         }
 
+        // ---- back ----
+        // A quiet link at the left; the title bar has the same arrow.
+        let back_text = self.tr(Key::Back);
+        let back_w = widgets::text_width(&painter, back_text, font_semibold(13.5)) + 47.0;
         if widgets::button(
             ui,
-            rect(20.0, 516.0, 440.0, 44.0),
+            rect(MARGIN - 12.0, 451.0, back_w, 36.0),
             "back",
-            self.tr(Key::Back),
-            BtnStyle::Secondary,
             Some(IconKind::ChevronLeft),
-            13.0,
-            None,
+            back_text,
+            BtnStyle::Ghost,
             enabled,
             &p,
         )
@@ -166,17 +160,31 @@ impl App {
             self.set_screen(ctx, super::Screen::Main);
         }
 
-        let tip = self.tr(Key::RecordingDetailsHint);
-        let galley = ui
-            .painter()
-            .layout(tip.to_string(), font_small(), p.muted, 420.0);
-        ui.painter().galley(
-            Pos2::new(
-                240.0 - galley.size().x * 0.5,
-                578.0 + (galley.size().y - 16.0) * 0.0,
-            ),
-            galley,
-            p.muted,
+        // ---- hint ----
+        let hint_y = 505.0;
+        let height = widgets::paragraph(
+            &painter,
+            pos2(MARGIN, hint_y),
+            self.tr(Key::RecordingDetailsHint),
+            CONTENT,
+            p.ink_soft,
+        );
+        let play_key = self.settings.playback_hotkey;
+        let record_key = self.settings.record_hotkey;
+        let second = match i18n::hotkey_hint(
+            self.lang,
+            (play_key != 0).then(|| key_name(play_key)),
+            (record_key != 0).then(|| key_name(record_key)),
+        ) {
+            Some(text) => text,
+            None => self.tr(Key::AdvHotkeysHint).to_owned(),
+        };
+        widgets::paragraph(
+            &painter,
+            pos2(MARGIN, hint_y + height + 1.0),
+            &second,
+            CONTENT,
+            p.ink_soft,
         );
     }
 }

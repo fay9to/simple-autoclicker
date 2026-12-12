@@ -69,11 +69,6 @@ pub enum Key {
     Recording,
     Playing,
     ClickInterval,
-    Hours,
-    Mins,
-    Secs,
-    Millis,
-    ClickOptions,
     MouseButton,
     Left,
     Right,
@@ -82,16 +77,10 @@ pub enum Key {
     Single,
     Double,
     ClickRepeat,
-    Repeat,
-    Times,
-    UntilStopped,
     CursorPosition,
-    CurrentLocation,
-    PickLocation,
     PickHint,
     HotkeySetting,
     RecordPlayback,
-    RecordHint,
     Playback,
     Record,
     PlaybackHint,
@@ -101,7 +90,6 @@ pub enum Key {
     Details,
     Clicks,
     Moves,
-    Events,
     ClearRecording,
     NothingRecorded,
     Settings,
@@ -130,6 +118,22 @@ pub enum Key {
     TipClose,
     TipPick,
     RecordingDetailsHint,
+    Start,
+    Stop,
+    UntilStoppedShort,
+    TimesShort,
+    CurrentShort,
+    PointShort,
+    UnitHours,
+    UnitMins,
+    UnitSecs,
+    UnitMillis,
+    Duration,
+    PressToAssign,
+    RecordingInMemory,
+    NoHotkey,
+    AdvHotkeysHint,
+    TubeOff,
 }
 
 struct Line {
@@ -203,36 +207,6 @@ impl Key {
                 es: "Intervalo de clic",
                 de: "Klickintervall",
             },
-            Hours => Line {
-                en: "hours",
-                ru: "часы",
-                es: "horas",
-                de: "Stunden",
-            },
-            Mins => Line {
-                en: "mins",
-                ru: "минуты",
-                es: "minutos",
-                de: "Minuten",
-            },
-            Secs => Line {
-                en: "secs",
-                ru: "секунды",
-                es: "segundos",
-                de: "Sekunden",
-            },
-            Millis => Line {
-                en: "milliseconds",
-                ru: "миллисекунды",
-                es: "milisegundos",
-                de: "Millisekunden",
-            },
-            ClickOptions => Line {
-                en: "Click options",
-                ru: "Параметры клика",
-                es: "Opciones de clic",
-                de: "Klickoptionen",
-            },
             MouseButton => Line {
                 en: "Mouse button",
                 ru: "Кнопка мыши",
@@ -281,41 +255,11 @@ impl Key {
                 es: "Repetición",
                 de: "Wiederholung",
             },
-            Repeat => Line {
-                en: "Repeat",
-                ru: "Повторить",
-                es: "Repetir",
-                de: "Wiederholen",
-            },
-            Times => Line {
-                en: "times",
-                ru: "раз",
-                es: "veces",
-                de: "Mal",
-            },
-            UntilStopped => Line {
-                en: "Repeat until stopped",
-                ru: "Повторять до остановки",
-                es: "Repetir hasta detener",
-                de: "Bis zum Stopp wiederholen",
-            },
             CursorPosition => Line {
                 en: "Cursor position",
                 ru: "Позиция курсора",
                 es: "Posición del cursor",
                 de: "Cursorposition",
-            },
-            CurrentLocation => Line {
-                en: "Current location",
-                ru: "Текущее положение",
-                es: "Posición actual",
-                de: "Aktuelle Position",
-            },
-            PickLocation => Line {
-                en: "Pick location",
-                ru: "Выбрать точку",
-                es: "Elegir punto",
-                de: "Position wählen",
             },
             PickHint => Line {
                 en: "Point the cursor at the spot you need",
@@ -334,12 +278,6 @@ impl Key {
                 ru: "Запись и воспроизведение",
                 es: "Grabar y reproducir",
                 de: "Aufnehmen & Abspielen",
-            },
-            RecordHint => Line {
-                en: "Record clicks and mouse movement, then play them back to repeat the same sequence.",
-                ru: "Запишите клики и движение мыши, а затем воспроизведите, чтобы повторить ту же последовательность.",
-                es: "Graba clics y movimientos del ratón y reprodúcelos para repetir la misma secuencia.",
-                de: "Klicks und Mausbewegungen aufnehmen und abspielen, um die Sequenz zu wiederholen.",
             },
             Playback => Line {
                 en: "Playback",
@@ -394,12 +332,6 @@ impl Key {
                 ru: "Движения",
                 es: "Movimientos",
                 de: "Bewegungen",
-            },
-            Events => Line {
-                en: "Events",
-                ru: "События",
-                es: "Eventos",
-                de: "Ereignisse",
             },
             ClearRecording => Line {
                 en: "Clear recording",
@@ -569,6 +501,102 @@ impl Key {
                 es: "La reproducción repite cada clic y movimiento a la velocidad grabada.",
                 de: "Die Wiedergabe wiederholt jeden Klick und jede Bewegung mit der aufgenommenen Geschwindigkeit.",
             },
+            Start => Line {
+                en: "Start",
+                ru: "Старт",
+                es: "Iniciar",
+                de: "Start",
+            },
+            Stop => Line {
+                en: "Stop",
+                ru: "Стоп",
+                es: "Detener",
+                de: "Stopp",
+            },
+            UntilStoppedShort => Line {
+                en: "Until stopped",
+                ru: "До остановки",
+                es: "Hasta detener",
+                de: "Bis zum Stopp",
+            },
+            TimesShort => Line {
+                en: "Times",
+                ru: "Раз",
+                es: "Veces",
+                de: "Mal",
+            },
+            CurrentShort => Line {
+                en: "Current",
+                ru: "Текущая",
+                es: "Actual",
+                de: "Aktuell",
+            },
+            PointShort => Line {
+                en: "Point",
+                ru: "Точка",
+                es: "Punto",
+                de: "Punkt",
+            },
+            UnitHours => Line {
+                en: "h",
+                ru: "ч",
+                es: "h",
+                de: "Std",
+            },
+            UnitMins => Line {
+                en: "min",
+                ru: "мин",
+                es: "min",
+                de: "Min",
+            },
+            UnitSecs => Line {
+                en: "s",
+                ru: "с",
+                es: "s",
+                de: "Sek",
+            },
+            UnitMillis => Line {
+                en: "ms",
+                ru: "мс",
+                es: "ms",
+                de: "ms",
+            },
+            Duration => Line {
+                en: "Duration",
+                ru: "Длительность",
+                es: "Duración",
+                de: "Dauer",
+            },
+            PressToAssign => Line {
+                en: "Press the key to use.",
+                ru: "Нажмите клавишу, которую хотите назначить.",
+                es: "Pulsa la tecla que quieras usar.",
+                de: "Die gewünschte Taste drücken.",
+            },
+            RecordingInMemory => Line {
+                en: "The recording is kept in memory until the app closes.",
+                ru: "Запись хранится в памяти, пока приложение открыто.",
+                es: "La grabación se guarda en memoria hasta que se cierra la aplicación.",
+                de: "Die Aufnahme bleibt im Speicher, bis die App geschlossen wird.",
+            },
+            NoHotkey => Line {
+                en: "No hotkey assigned. Start and Stop work from this window.",
+                ru: "Горячая клавиша не назначена. Старт и Стоп работают из этого окна.",
+                es: "Sin atajo asignado. Iniciar y Detener funcionan desde esta ventana.",
+                de: "Kein Tastenkürzel zugewiesen. Start und Stopp funktionieren in diesem Fenster.",
+            },
+            AdvHotkeysHint => Line {
+                en: "Hotkeys for recording and playback are set under More.",
+                ru: "Горячие клавиши для записи и воспроизведения задаются в меню «Ещё».",
+                es: "Los atajos para grabar y reproducir se asignan en Más.",
+                de: "Tastenkürzel für Aufnahme und Wiedergabe werden unter Mehr festgelegt.",
+            },
+            TubeOff => Line {
+                en: "No click count: the clicks continue until stopped.",
+                ru: "Без счётчика: клики идут до остановки.",
+                es: "Sin contador: los clics continúan hasta detener.",
+                de: "Kein Zähler: Die Klicks laufen bis zum Stopp.",
+            },
         }
     }
 }
@@ -583,22 +611,96 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
     }
 }
 
-pub fn start_button(lang: Lang, key: &str) -> String {
+/// "10,0 кликов в секунду".
+pub fn rate(lang: Lang, value: &str) -> String {
     match lang {
-        Lang::En => format!("Start ({key})"),
-        Lang::Ru => format!("Старт ({key})"),
-        Lang::Es => format!("Iniciar ({key})"),
-        Lang::De => format!("Start ({key})"),
+        Lang::En => format!("{value} clicks per second"),
+        Lang::Ru => format!("{value} кликов в секунду"),
+        Lang::Es => format!("{value} clics por segundo"),
+        Lang::De => format!("{value} Klicks pro Sekunde"),
     }
 }
 
-pub fn stop_button(lang: Lang, key: &str) -> String {
+pub fn unit_second(lang: Lang) -> &'static str {
     match lang {
-        Lang::En => format!("Stop ({key})"),
-        Lang::Ru => format!("Стоп ({key})"),
-        Lang::Es => format!("Detener ({key})"),
-        Lang::De => format!("Stopp ({key})"),
+        Lang::En => "s",
+        Lang::Ru => "с",
+        Lang::Es => "s",
+        Lang::De => "S",
     }
+}
+
+/// A count of clicks with its noun in the right grammatical form.
+pub fn clicks(lang: Lang, count: usize) -> String {
+    match lang {
+        Lang::Ru => {
+            let noun = match (count % 100, count % 10) {
+                (11..=14, _) | (_, 0) | (_, 5..=9) => "кликов",
+                (_, 2..=4) => "клика",
+                _ => "клик",
+            };
+            format!("{count} {noun}")
+        }
+        Lang::En if count == 1 => "1 click".to_owned(),
+        Lang::Es if count == 1 => "1 clic".to_owned(),
+        Lang::De if count == 1 => "1 Klick".to_owned(),
+        Lang::En => format!("{count} clicks"),
+        Lang::Es => format!("{count} clics"),
+        Lang::De => format!("{count} Klicks"),
+    }
+}
+
+/// The tip of the repeat tube while a fixed run is in progress.
+pub fn tube_left(lang: Lang, count: u32) -> String {
+    match lang {
+        Lang::En => format!("Clicks left: {count}"),
+        Lang::Ru => format!("Осталось кликов: {count}"),
+        Lang::Es => format!("Clics restantes: {count}"),
+        Lang::De => format!("Verbleibende Klicks: {count}"),
+    }
+}
+
+/// The same tip before the run and after it has ended.
+pub fn tube_total(lang: Lang, count: u32) -> String {
+    match lang {
+        Lang::En => format!("Clicks: {count}"),
+        Lang::Ru => format!("Кликов: {count}"),
+        Lang::Es => format!("Clics: {count}"),
+        Lang::De => format!("Klicks: {count}"),
+    }
+}
+
+pub fn start_hint(lang: Lang, key: &str) -> String {
+    match lang {
+        Lang::En => format!("{key} starts and stops the clicks from any window."),
+        Lang::Ru => format!("{key} запускает и останавливает клики из любого окна."),
+        Lang::Es => format!("{key} inicia y detiene los clics desde cualquier ventana."),
+        Lang::De => format!("{key} startet und stoppt die Klicks aus jedem Fenster."),
+    }
+}
+
+/// "F7: playback, F8: recording", for whichever of the two is assigned.
+pub fn hotkey_hint(lang: Lang, play: Option<String>, record: Option<String>) -> Option<String> {
+    let (playback, recording) = match lang {
+        Lang::En => ("playback", "recording"),
+        Lang::Ru => ("воспроизведение", "запись"),
+        Lang::Es => ("reproducción", "grabación"),
+        Lang::De => ("Wiedergabe", "Aufnahme"),
+    };
+    // Russian sets a key off with a dash; the others read better with a colon.
+    let (name, list) = match lang {
+        Lang::Ru => (" — ", ", "),
+        _ => (": ", ", "),
+    };
+
+    let parts: Vec<String> = [
+        play.map(|key| format!("{key}{name}{playback}")),
+        record.map(|key| format!("{key}{name}{recording}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| format!("{}.", parts.join(list)))
 }
 
 pub fn hotkey_busy(lang: Lang, key: &str) -> String {
